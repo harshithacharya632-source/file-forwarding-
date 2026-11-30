@@ -1,12 +1,10 @@
-FROM python:3.8-slim-buster
+FROM python:3.11-slim
 
-RUN apt update && apt upgrade -y
-RUN apt install git -y
-COPY requirements.txt /requirements.txt
+WORKDIR /app
 
-RUN cd /
-RUN pip3 install -U pip && pip3 install -U -r requirements.txt
-RUN Mr-Syd /FR
-WORKDIR /FR
-COPY start.sh /start.sh
-CMD ["/bin/bash", "/start.sh"] 
+COPY requirements.txt .
+RUN pip install --no-cache-dir -U pip && pip install --no-cache-dir -r requirements.txt
+
+COPY . .
+
+CMD ["python3", "main.py"]
