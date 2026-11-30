@@ -1,13 +1,12 @@
-
-
 import asyncio
 import logging 
 import logging.config
 from database import db 
-from config import Config  
+from config import Config, temp
 from aiohttp import web
 from plugins import web_server
 from plugins.autofwd import auto_forward_loop
+from plugins.regix import resume_forwards
 from pyrogram import Client, __version__, idle
 from pyrogram.raw.all import layer 
 from pyrogram.enums import ParseMode
@@ -41,7 +40,7 @@ class Bot(Client):
         self.username = me.username
         self.first_name = me.first_name
         self.set_parse_mode(ParseMode.DEFAULT)
-        text = "**ʙᴏᴛ ʀᴇꜱᴛᴀʀᴛᴇᴅ!**"
+        text = "**ʙᴏᴛ ʀᴇꜱᴛᴀʀᴛᴇᴅ!**\n♻️ Yᴏᴜʀ ꜰᴏʀᴡᴀʀᴅ ᴡɪʟʟ ᴄᴏɴᴛɪɴᴜᴇ ᴀᴜᴛᴏᴍᴀᴛɪᴄᴀʟʟʏ."
         logging.info(text)
         success = failed = 0
         users = await db.get_all_frwd()
@@ -50,8 +49,10 @@ class Bot(Client):
         bind_address = "0.0.0.0"
         await web.TCPSite(app, bind_address, PORT).start()
         asyncio.create_task(auto_forward_loop(self))
+        asyncio.create_task(resume_forwards(self))   # continue forwards that were running before the restart
         
         await idle()
+        temp.SHUTTING_DOWN = True
         logging.info("OK")
         async for user in users:
            chat_id = user['user_id']
@@ -75,6 +76,3 @@ class Bot(Client):
         msg = f"@{self.username} stopped. Bye."
         await super().stop()
         logging.info(msg)
-
-
-
