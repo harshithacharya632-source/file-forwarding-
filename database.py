@@ -1,4 +1,3 @@
-
 from os import environ 
 from config import Config
 import motor.motor_asyncio
@@ -22,6 +21,7 @@ class Database:
         self.col = self.db.user
         self.nfy = self.db.notify
         self.chl = self.db.channels 
+        self.auto = self.db.autofwd
         
     def new_user(self, id, name):
         return dict(
@@ -174,4 +174,3 @@ class Database:
        return self.nfy.find({})
      
 db = Database(DB_URL, DB_NAME)
-
