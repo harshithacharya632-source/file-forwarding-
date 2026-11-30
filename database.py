@@ -22,6 +22,7 @@ class Database:
         self.nfy = self.db.notify
         self.chl = self.db.channels 
         self.auto = self.db.autofwd
+        self.fjob = self.db.frwdjobs
         
     def new_user(self, id, name):
         return dict(
@@ -172,5 +173,18 @@ class Database:
     
     async def get_all_frwd(self):
        return self.nfy.find({})
+
+    # ---- running forwards (saved so they continue after a restart)
+    async def save_fwd_job(self, user_id, data):
+       await self.fjob.update_one({'user_id': int(user_id)}, {'$set': data}, upsert=True)
+
+    async def get_fwd_job(self, user_id):
+       return await self.fjob.find_one({'user_id': int(user_id)})
+
+    async def get_fwd_jobs(self):
+       return [j async for j in self.fjob.find({})]
+
+    async def del_fwd_job(self, user_id):
+       await self.fjob.delete_many({'user_id': int(user_id)})
      
 db = Database(DB_URL, DB_NAME)
