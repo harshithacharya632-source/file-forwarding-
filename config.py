@@ -1,4 +1,3 @@
-
 import os
 
 class Config:
@@ -19,13 +18,6 @@ class temp(object):
     forwardings = 0
     BANNED_USERS = []
     IS_FRWD_CHAT = []
+    SHUTTING_DOWN = False   # True while the bot is restarting -> running forwards keep their saved progress
     
 
-
-
-
-
-
-# MrSyD
-# Telegram Channel @Bot_Cracker
-# Developer @syd_xyz
