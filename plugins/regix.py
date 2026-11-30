@@ -319,6 +319,28 @@ def fmt_duration(seconds):
   return f"{s}s"
 
 
+_EMPTY_FIELD = re.compile(r'^(?:file\s+)?(?:duration|lang|language)\s*:\s*(?:n/a|unknown|none)?$', re.I)
+
+
+def tidy_caption(text, title):
+  """Drop empty 'Lang :' / 'File Duration :' lines (no language in the name -> no Lang line)
+  and any repeat of the file name, so the name shows only once."""
+  key = re.sub(r'\s+', ' ', (title or '')).strip().lower()
+  out, seen = [], False
+  for line in (text or '').splitlines():
+    plain = re.sub(r'<[^>]+>', '', _html.unescape(line)).strip()
+    if _EMPTY_FIELD.match(plain):
+      continue
+    if key and re.sub(r'\s+', ' ', plain).lower() == key:
+      if seen:
+        continue
+      seen = True
+    if not plain and out and not out[-1].strip():
+      continue
+    out.append(line.rstrip())
+  return '\n'.join(out).strip()
+
+
 def custom_caption(msg, caption):
   """Caption for the copied message. Never contains links or @tags.
   Videos / documents / audio get:  file name, duration, language, brand line, size.
@@ -338,8 +360,8 @@ def custom_caption(msg, caption):
     lang = detect_lang(title) or detect_lang(plain)
     if caption:
       try:
-        return caption.format(filename=_html.escape(title), size=size or 'N/A', duration=duration or 'N/A',
-                              lang=lang or 'Unknown', caption=cleaned_html)
+        return tidy_caption(caption.format(filename=_html.escape(title), size=size, duration=duration,
+                                           lang=lang, caption=cleaned_html), title)
       except Exception:
         pass
     lines = []
