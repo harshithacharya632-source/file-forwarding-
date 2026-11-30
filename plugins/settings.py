@@ -1,4 +1,3 @@
-
 import asyncio 
 from database import db
 from config import Config
@@ -155,7 +154,7 @@ async def settings_query(bot, query):
      buttons.append([InlineKeyboardButton('⇇ Bᴀᴄᴋ', 
                       callback_data="settings#main")])
      await query.message.edit_text(
-        "<b><u>Custom Caption</b></u>\n\nYou Can Set A Custom Caption To Videos And Documents. Normaly Use Its Default Caption\n\n<b><u>Available Fillings :</b></u>\n\n<code>{filename}</code> : Filename\n<code>{size}</code> : File Size\n<code>{caption}</code> : Default Caption",
+        "<b><u>Custom Caption</b></u>\n\nYou Can Set A Custom Caption To Videos And Documents. Normaly Use Its Default Caption\n\n<b><u>Available Fillings :</b></u>\n\n<code>{filename}</code> : Filename\n<code>{size}</code> : File Size\n<code>{duration}</code> : File Duration\n<code>{lang}</code> : Language (only if the file name has one)\n<code>{caption}</code> : Default Caption",
         reply_markup=InlineKeyboardMarkup(buttons))
                                
   elif type=="seecaption":   
@@ -186,7 +185,7 @@ async def settings_query(bot, query):
                   "Pʀᴏᴄᴇꜱꜱ Cᴀɴᴄᴇʟʟᴇᴅ !",
                   reply_markup=InlineKeyboardMarkup(buttons))
          try:
-            caption.text.format(filename='', size='', caption='')
+            caption.text.format(filename='', size='', duration='', lang='', caption='')
          except KeyError as e:
             await caption.delete()
             return await text.edit_text(
@@ -577,5 +576,4 @@ async def next_filters_buttons(user_id):
        InlineKeyboardButton('⇇ Bᴀᴄᴋ', 
                     callback_data="settings#main")
        ]]
-  return InlineKeyboardMarkup(buttons) 
-   
+  return InlineKeyboardMarkup(buttons)
