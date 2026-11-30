@@ -14,13 +14,13 @@ logger = logging.getLogger(__name__)
 
 
 main_buttons = [[
-        InlineKeyboardButton('◈ Uᴩᴅᴀᴛᴇ ◈', url='https://t.me/Bot_Cracker'),
-        InlineKeyboardButton('⦿ Sᴜᴩᴩᴏʀᴛ ⦿', url='https://t.me/Mod_Moviez_X')
+        InlineKeyboardButton('◈ Uᴩᴅᴀᴛᴇ ◈', url='https://t.me/trendi_Backup'),
+        InlineKeyboardButton('⦿ Sᴜᴩᴩᴏʀᴛ ⦿', url='https://t.me/Goflix_Disscussion')
         ],[
         InlineKeyboardButton('⊛ Hᴇʟᴩ ⊛', callback_data='help'),
         InlineKeyboardButton('✧ Aʙᴏᴜᴛ ✧', callback_data='about')
         ],[
-        InlineKeyboardButton('⚝ Mᴏʀᴇ Bᴏᴛꜱ ⚝', url='https://t.me/Bot_Cracker/17')
+        InlineKeyboardButton('⚝ Mᴏʀᴇ Bᴏᴛꜱ ⚝', url='https://t.me/trendi_Backup')
         ]]
 
 
