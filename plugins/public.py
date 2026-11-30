@@ -1,4 +1,3 @@
-
 import re
 import asyncio 
 from .utils import STS
@@ -11,7 +10,7 @@ from pyrogram.errors.exceptions.not_acceptable_406 import ChannelPrivate as Priv
 from pyrogram.errors.exceptions.bad_request_400 import ChannelInvalid, ChatAdminRequired, UsernameInvalid, UsernameNotModified, ChannelPrivate
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, CallbackQuery, KeyboardButton, ReplyKeyboardMarkup, ReplyKeyboardRemove
  
-SYD_CHANNELS = ["Bot_Cracker", "Mod_Moviez_X", "MrSyD_Tg"]
+SYD_CHANNELS = ["trendi_Backup"]  # users must join these channels (usernames without @)
 
 # async def not_subscribed(_, __, message):
     #for channel in SYD_CHANNELS:
@@ -53,14 +52,6 @@ async def run(bot, message):
             ]
         for channel in not_joined_channels
         ]
-        buttons.append(
-            [
-                InlineKeyboardButton(
-                    text="✧ Jᴏɪɴ Bᴀᴄᴋ Uᴩ ✧", url="https://t.me/+0Zi1FC4ulo8zYzVl"
-
-                )
-            ]
-        )
         buttons.append(
             [
                 InlineKeyboardButton(
@@ -167,14 +158,6 @@ async def check_subscription(client, callback_query: CallbackQuery):
             ]
             for channel in not_joined_channels
         ]
-        buttons.append(
-            [
-                InlineKeyboardButton(
-                    text="✧ Jᴏɪɴ Bᴀᴄᴋ Uᴩ ✧", url="https://t.me/+0Zi1FC4ulo8zYzVl"
-
-                )
-            ]
-        )
 
         buttons.append(
             [
