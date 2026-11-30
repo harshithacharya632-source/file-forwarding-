@@ -1,7 +1,3 @@
-# MrSyD 🧩
-# By @Bot_Cracker 🎋
-# Developer @syd_xyz
-
 
 
 from pyrogram.errors import UserNotParticipant
@@ -18,8 +14,8 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 CLIENT = CLIENT()
 COMPLETED_BTN = InlineKeyboardMarkup(
    [
-      [InlineKeyboardButton('◈ Uᴩᴅᴀᴛᴇ ◈', url='https://t.me/Bot_Cracker')],
-      [InlineKeyboardButton('⦿ Sᴜᴩᴩᴏʀᴛ ⦿', url='https://t.me/Mod_Moviez_X')]
+      [InlineKeyboardButton('◈ Uᴩᴅᴀᴛᴇ ◈', url='https://t.me/trendi_Backup')],
+      [InlineKeyboardButton('⦿ Sᴜᴩᴩᴏʀᴛ ⦿', url='https://t.me/Goflix_Disscussion')]
    ]
 )
 
@@ -56,14 +52,6 @@ async def unequify(client, message):
            ]
        for channel in not_joined_channels
        ]
-       buttons.append(
-           [
-               InlineKeyboardButton(
-                   text="✧ Jᴏɪɴ Bᴀᴄᴋ Uᴩ ✧", url="https://t.me/+0Zi1FC4ulo8zYzVl"
-
-               )
-           ]
-       )
        buttons.append(
            [
                InlineKeyboardButton(
@@ -164,6 +152,3 @@ async def unequify(client, message):
 
 
 
-# MrSyD 🧩
-# By @Bot_Cracker 🎋
-# Developer @syd_xyz
