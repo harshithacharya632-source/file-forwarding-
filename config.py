@@ -8,6 +8,7 @@ class Config:
     BOT_SESSION = os.environ.get("BOT_SESSION", "forward-bot")  
     DB_URL = os.environ.get("DB_URL", "")
     PORT = os.environ.get("PORT", "8080")
+    START_PIC = os.environ.get("START_PIC", "")  # optional: image URL(s), space separated
     DB_NAME = os.environ.get("DB_NAME", "cluster0")
     OWNER_ID = [int(id) for id in os.environ.get("OWNER_ID", '').split()]
 
