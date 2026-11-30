@@ -1,8 +1,3 @@
-# MrSyD
-# Telegram Channel @Bot_Cracker
-# Developer @syd_xyz
-
-
 
 
 import os
@@ -46,11 +41,11 @@ class Translation(object):
 ► __Tʜᴇɴ Uꜱᴇ /forward Tᴏ Fᴏʀᴡᴀʀᴅ Mᴇꜱꜱᴀɢᴇꜱ, Wʜᴇʀᴇ Iᴛ Aꜱᴋ Fᴏʀ Sᴏᴜʀᴄᴇ Cʜᴀᴛ Tᴏ Fᴏᴡᴀʀᴅ__"""
   
   ABOUT_TXT = """<b>⋉ Mʏ Nᴀᴍᴇ :</b> {}
-<b>⋉ Lᴀɴɢᴜᴀɢᴇ :</b> <a href='https://t.me/+0Zi1FC4ulo8zYzVl'>Sᴀᴍᴇ ᴀꜱ!</a>
-<b>⋉ Lɪʙʀᴀʀʏ :</b> <a href='https://t.me/nt_Backup'>Bᴀᴄᴋ-Uᴩ 🕯️</a>
-<b>⋉ Sᴇʀᴠᴇʀ :</b> <a href='https://t.me/+7P5-bLWSuPA5NmFl'>TG 🪄</a>
-<b>⋉ Cʜᴀɴɴᴇʟ :</b> <a href='https://t.me/Bot_Cracker'>Bᴏᴛ Cʀᴀᴄᴋᴇʀ 🎶</a>
-<b>⋉ Dᴇᴠᴇʟᴏᴩᴇʀ :</b> <a href='https://t.me/Syd_XyZ'>ᴍʀ. ꜱʏᴅ 🌧️</a>"""
+<b>⋉ Lᴀɴɢᴜᴀɢᴇ :</b> <a href='https://t.me/Goflix_AdminBot'>Sᴀᴍᴇ ᴀꜱ!</a>
+<b>⋉ Lɪʙʀᴀʀʏ :</b> <a href='https://t.me/trendi_Backup'>Bᴀᴄᴋ-Uᴩ 🕯️</a>
+<b>⋉ Sᴇʀᴠᴇʀ :</b> <a href='https://t.me/trendi_Backup'>vps 🪄</a>
+<b>⋉ Cʜᴀɴɴᴇʟ :</b> <a href='https://t.me/trendi_Backup'>update channel 🎶</a>
+<b>⋉ Dᴇᴠᴇʟᴏᴩᴇʀ :</b> <a href='https://t.me/Goflix_AdminBot'>Goflix team 🌧️</a>"""
   
   STATUS_TXT = """<b><u>Bᴏᴛ Sᴛᴀᴛᴜꜱ:</u></b>
   
