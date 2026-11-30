@@ -1,5 +1,6 @@
-
 import os
+import re
+import html as _html
 import sys 
 import math
 import time
@@ -10,7 +11,7 @@ from database import db
 from .test import CLIENT , start_clone_bot
 from config import Config, temp
 from translation import Translation
-from pyrogram import Client, filters 
+from pyrogram import Client, filters, enums
 #from pyropatch.utils import unpack_new_file_id
 from pyrogram.errors import FloodWait, MessageNotModified, RPCError
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, CallbackQuery, Message 
@@ -125,6 +126,7 @@ async def copy(bot, msg, m, sts):
               chat_id=sts.get('TO'),
               file_id=msg.get("media"),
               caption=msg.get("caption"),
+              parse_mode=enums.ParseMode.HTML,
               reply_markup=msg.get('button'),
               protect_content=msg.get("protect"))
      else:
@@ -133,6 +135,7 @@ async def copy(bot, msg, m, sts):
               from_chat_id=sts.get('FROM'),    
               caption=msg.get("caption"),
               message_id=msg.get("msg_id"),
+              parse_mode=enums.ParseMode.HTML,
               reply_markup=msg.get('button'),
               protect_content=msg.get("protect"))
    except FloodWait as e:
@@ -197,8 +200,8 @@ async def edit(msg, title, status, sts):
    text = TEXT.format(i.fetched, i.total_files, i.duplicate, i.deleted, i.skip, status, percentage, estimated_total_time, progress)
    if status in ["cancelled", "completed"]:
       button.append(
-         [InlineKeyboardButton('◈ Uᴩᴅᴀᴛᴇ ◈', url='https://t.me/trendi_Backup'),
-         InlineKeyboardButton('⦿ Sᴜᴩᴩᴏʀᴛ ⦿', url='https://t.me/Goflix_Disscussion')]
+         [InlineKeyboardButton('◈ Uᴩᴅᴀᴛᴇ ◈', url='https://t.me/Bot_Cracker'),
+         InlineKeyboardButton('⦿ Sᴜᴩᴩᴏʀᴛ ⦿', url='https://t.me/Mod_Moviez_X')]
          )
    else:
       button.append([InlineKeyboardButton('✖️ Cᴀɴᴄᴇʟ ✖️', 'terminate_frwd')])
@@ -228,20 +231,131 @@ async def send(bot, user, text):
    except:
       pass 
      
+# ------------------------------------------------------------ caption builder
+CAPTION_BRAND = "Goflix files"   # extra line in the default caption ("" removes it)
+
+LANGUAGES = ["tamil", "telugu", "hindi", "malayalam", "kannada", "english", "bengali", "marathi",
+             "punjabi", "gujarati", "bhojpuri", "urdu", "odia", "korean", "japanese", "chinese",
+             "spanish", "french", "german", "russian", "arabic", "thai", "turkish", "indonesian"]
+
+_ANCHOR = re.compile(r'<a\s[^>]*>.*?</a>', re.I | re.S)
+_URL = re.compile(r'(?:https?://|www\.|t\.me/|telegram\.me/|telegram\.dog/)[^\s<]+', re.I)
+_MENTION = re.compile(r'(?<![\w.])@\w{3,}')
+_BRACKET_WITH_LINK = re.compile(r'[\[\(\{][^\]\)\}]*(?:@\w|https?://|www\.|t\.me/)[^\]\)\}]*[\]\)\}]', re.I)
+_EMPTY_BRACKETS = re.compile(r'[\[\(\{]\s*[\]\)\}]')
+
+
+def clean_text(text):
+  """Remove links, @tags and the text-links of a caption. Empty / dangling leftover lines are dropped."""
+  if not text:
+    return ''
+  text = _ANCHOR.sub('\x00', text)          # \x00 marks "a link was here"
+  out = []
+  for line in text.splitlines():
+    cut = '\x00' in line
+    new = line.replace('\x00', '')
+    for rx in (_BRACKET_WITH_LINK, _URL, _MENTION):
+      new, n = rx.subn('', new)
+      cut = cut or bool(n)
+    new = _EMPTY_BRACKETS.sub('', new)
+    new = re.sub(r'[ \t]{2,}', ' ', new).strip()
+    if cut and re.search(r'[:\-|>»]\s*$', new):   # e.g. "Join :" left after the link was removed
+      continue
+    if not new:
+      if not line.strip() and out and out[-1]:
+        out.append('')
+    elif not re.fullmatch(r'[\W_]+', new):          # skip lines left with only symbols
+      out.append(new)
+  return '\n'.join(out).strip()
+
+
+def clean_filename(name):
+  """Remove channel tags / links from a file name (extension is kept)."""
+  if not name:
+    return ''
+  root, ext = os.path.splitext(name)
+  cleaned = _BRACKET_WITH_LINK.sub('', root)
+  cleaned = re.sub(r'(?:https?://|www\.)\S+', '', cleaned, flags=re.I)
+  cleaned = re.sub(r'@[A-Za-z0-9]+', '', cleaned)
+  if cleaned == root:                        # nothing to remove -> keep the name exactly as it is
+    return name
+  cleaned = re.sub(r'^[\s._\-]+|[\s._\-]+$', '', cleaned)
+  return (cleaned + ext) if cleaned else name
+
+
+def detect_lang(text):
+  """Languages named in the file name, e.g. 'Tamil' or 'Tamil, Hindi'."""
+  tokens = [t for t in re.split(r'[^a-z]+', (text or '').lower()) if t]
+  found = []
+  for i, tok in enumerate(tokens):
+    nxt = tokens[i + 1] if i + 1 < len(tokens) else ''
+    if tok in LANGUAGES and not nxt.startswith(('sub', 'esub')) and tok.title() not in found:
+      found.append(tok.title())
+  return ', '.join(found)
+
+
+def fmt_size(size):
+  try:
+    size = float(size)
+  except (TypeError, ValueError):
+    return ''
+  units = ["B", "KB", "MB", "GB", "TB"]
+  i = 0
+  while size >= 1024 and i < len(units) - 1:
+    size /= 1024
+    i += 1
+  return "%.2f%s" % (size, units[i])
+
+
+def fmt_duration(seconds):
+  if not seconds:
+    return ''
+  h, rest = divmod(int(seconds), 3600)
+  m, s = divmod(rest, 60)
+  if h:
+    return f"{h}h{m}m{s}s"
+  if m:
+    return f"{m}m{s}s"
+  return f"{s}s"
+
+
 def custom_caption(msg, caption):
-  if msg.media:
-    if (msg.video or msg.document or msg.audio or msg.photo):
-      media = getattr(msg, msg.media.value, None)
-      if media:
-        file_name = getattr(media, 'file_name', '')
-        file_size = getattr(media, 'file_size', '')
-        fcaption = getattr(msg, 'caption', '')
-        if fcaption:
-          fcaption = fcaption.html
-        if caption:
-          return caption.format(filename=file_name, size=get_size(file_size), caption=fcaption)
-        return fcaption
-  return None
+  """Caption for the copied message. Never contains links or @tags.
+  Videos / documents / audio get:  file name, duration, language, brand line, size.
+  If a custom caption is saved in /settings it is used instead ({filename} {size} {duration} {lang} {caption})."""
+  if not msg.media:
+    return None
+  kind = msg.media.value
+  obj = getattr(msg, kind, None)
+  raw = msg.caption
+  cleaned_html = clean_text(raw.html) if raw else ''
+  if kind in ('video', 'document', 'audio') and obj:
+    name = clean_filename(getattr(obj, 'file_name', None))
+    plain = clean_text(str(raw)) if raw else ''
+    title = name or (plain.splitlines()[0] if plain else '')
+    duration = fmt_duration(getattr(obj, 'duration', None))
+    size = fmt_size(getattr(obj, 'file_size', None))
+    lang = detect_lang(title) or detect_lang(plain)
+    if caption:
+      try:
+        return caption.format(filename=_html.escape(title), size=size or 'N/A', duration=duration or 'N/A',
+                              lang=lang or 'Unknown', caption=cleaned_html)
+      except Exception:
+        pass
+    lines = []
+    if title:
+      lines += [_html.escape(title), '']
+    if duration:
+      lines.append(f"File Duration : {duration}")
+    if lang:
+      lines.append(f"Lang : {lang}")
+    if CAPTION_BRAND:
+      lines.append(CAPTION_BRAND)
+    if size:
+      lines.append(f"File Size : {size}")
+    return '\n'.join(lines).strip()
+  return cleaned_html if raw else None
+
 
 def get_size(size):
   units = ["Bytes", "KB", "MB", "GB", "TB", "PB", "EB"]
