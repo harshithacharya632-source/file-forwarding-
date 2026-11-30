@@ -1,4 +1,3 @@
-
 import os
 import sys
 import asyncio 
@@ -9,7 +8,9 @@ from platform import python_version
 from translation import Translation
 from pyrogram import Client, filters, enums, __version__ as pyrogram_version
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaDocument
-from SyD.command import SYD
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 main_buttons = [[
@@ -47,12 +48,18 @@ async def start(client, message):
       #  reply_markup=reply_markup,
   #      quote=True
   #  )
-    await message.reply_photo(
-        photo=random.choice(SYD),
-        caption=text,
-        reply_markup=reply_markup
-      #  quote=True
-    )
+    if Config.START_PIC:
+        await message.reply_photo(
+            photo=random.choice(Config.START_PIC.split()),
+            caption=text,
+            reply_markup=reply_markup
+        )
+    else:
+        await message.reply_text(
+            text=text,
+            reply_markup=reply_markup,
+            quote=True
+        )
 
 
 
@@ -132,4 +139,3 @@ async def status(bot, query):
         parse_mode=enums.ParseMode.HTML,
         disable_web_page_preview=True,
     )
-   
