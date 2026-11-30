@@ -76,11 +76,12 @@ async def send_one(client, job, m, caption, forward_tag, protect, button):
                 new_caption = custom_caption(m, caption)
                 file_id = media(m)
                 if file_id and new_caption:
-                    await client.send_cached_media(chat_id=to_chat, file_id=file_id, caption=new_caption,
+                    await client.send_cached_media(chat_id=to_chat, file_id=file_id, caption=new_caption, parse_mode=enums.ParseMode.HTML,
                                                    reply_markup=button, protect_content=protect)
                 else:
                     await client.copy_message(chat_id=to_chat, from_chat_id=from_chat, message_id=m.id,
-                                              caption=new_caption, reply_markup=button, protect_content=protect)
+                                              caption=new_caption, parse_mode=enums.ParseMode.HTML,
+                                              reply_markup=button, protect_content=protect)
             return
         except FloodWait as e:
             await asyncio.sleep(e.value + 1)
