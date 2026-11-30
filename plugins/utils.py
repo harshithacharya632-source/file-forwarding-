@@ -1,5 +1,3 @@
-
-
 import time as tm
 from database import db 
 from .test import parse_buttons
@@ -20,6 +18,13 @@ class STS:
         self.get(full=True)
         return STS(self.id)
         
+    def restore(self, job):
+        """Put a saved forward back in memory after a restart (the timer carries on from the saved time)."""
+        data = dict(job['sts'])
+        data['start'] = tm.time() - float(job.get('elapsed') or 0)
+        self.data[self.id] = data
+        return self
+
     def get(self, value=None, full=False):
         values = self.data.get(self.id)
         if not full:
@@ -72,6 +77,3 @@ def get_readable_time(seconds: int) -> str:
 
 
 
-# MrSyD
-# Telegram Channel @Bot_Cracker
-# Developer @syd_xyz
