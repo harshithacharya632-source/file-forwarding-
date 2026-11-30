@@ -1,8 +1,3 @@
-# MrSyD
-# Telegram Channel @Bot_Cracker
-# Developer @syd_xyz
-
-
 
 
 import asyncio
@@ -12,6 +7,7 @@ from database import db
 from config import Config  
 from aiohttp import web
 from plugins import web_server
+from plugins.autofwd import auto_forward_loop
 from pyrogram import Client, __version__, idle
 from pyrogram.raw.all import layer 
 from pyrogram.enums import ParseMode
@@ -53,6 +49,7 @@ class Bot(Client):
         await app.setup()
         bind_address = "0.0.0.0"
         await web.TCPSite(app, bind_address, PORT).start()
+        asyncio.create_task(auto_forward_loop(self))
         
         await idle()
         logging.info("OK")
@@ -81,12 +78,3 @@ class Bot(Client):
 
 
 
-
-
-
-
-
-
-# MrSyD
-# Telegram Channel @Bot_Cracker
-# Developer @syd_xyz
