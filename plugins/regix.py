@@ -40,6 +40,13 @@ async def pub_(bot, message):
     if i.TO in temp.IS_FRWD_CHAT:
       return await message.answer("In Target Chat A Task Is Progressing. Please Wait Until Task Complete", show_alert=True)
     m = await msg_edit(message.message, "Verifying Your Data's, Please Wait.")
+    await run_forward(user, frwd_id, m)
+
+
+async def run_forward(user, frwd_id, m, resumed=False):
+    """Runs one forward. resumed=True -> continuing a saved forward after a bot restart."""
+    sts = STS(frwd_id)
+    i = sts.get(full=True)
     _bot, caption, forward_tag, data, protect, button = await sts.get_data(user)
     if not _bot:
       return await msg_edit(m, "You Didn't Added Any Bot. Please Add A Bot Using /settings !", wait=True)
@@ -61,8 +68,9 @@ async def pub_(bot, message):
        return await stop(client, user)
     temp.forwardings += 1
     await db.add_frwd(user)
-    await send(client, user, "Fᴏʀᴡᴀʀᴅɪɴɢ Sᴛᴀʀᴛᴇᴅ 🗝️")
-    sts.add(time=True)
+    await send(client, user, "♻️ Fᴏʀᴡᴀʀᴅɪɴɢ Rᴇꜱᴜᴍᴇᴅ ᴀꜰᴛᴇʀ ʀᴇꜱᴛᴀʀᴛ" if resumed else "Fᴏʀᴡᴀʀᴅɪɴɢ Sᴛᴀʀᴛᴇᴅ 🗝️")
+    if not resumed:
+       sts.add(time=True)
     sleep = 1 if _bot['is_bot'] else 10
     await msg_edit(m, "Pʀᴏᴄᴄᴇꜱꜱɪɴɢ...") 
     temp.IS_FRWD_CHAT.append(i.TO)
@@ -71,16 +79,19 @@ async def pub_(bot, message):
         try:
           MSG = []
           pling=0
+          await save_progress(user, m, sts)
           await edit(m, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', 10, sts)
           print(f"Starting Forwarding Process... From :{sts.get('FROM')} To: {sts.get('TO')} Totel: {sts.get('limit')} Stats : {sts.get('skip')})")
           async for message in client.iter_messages(
             client,
             chat_id=sts.get('FROM'), 
             limit=int(sts.get('limit')), 
-            offset=int(sts.get('skip')) if sts.get('skip') else 0
+            offset=int(sts.get('fetched') or 0)   # = skip at the start, = saved position after a restart
             ):
                 if await is_cancelled(client, user, m, sts):
                    return
+                if not forward_tag:
+                   await save_progress(user, m, sts)   # everything before this message is done
                 if pling %20 == 0: 
                    await edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', 10, sts)
                 pling += 1
@@ -102,6 +113,7 @@ async def pub_(bot, message):
                         or completed <= 100): 
                       await forward(client, MSG, m, sts, protect)
                       sts.add('total_files', notcompleted)
+                      await save_progress(user, m, sts)
                       await asyncio.sleep(10)
                       MSG = []
                 else:
@@ -111,6 +123,8 @@ async def pub_(bot, message):
                    sts.add('total_files')
                    await asyncio.sleep(sleep) 
         except Exception as e:
+            if temp.SHUTTING_DOWN:
+               return   # bot is restarting: the saved progress continues after the restart
             await msg_edit(m, f'<b>Error :</b>\n<code>{e}</code>', wait=True)
             temp.IS_FRWD_CHAT.remove(sts.TO)
             return await stop(client, user)
@@ -144,6 +158,8 @@ async def copy(bot, msg, m, sts):
      await edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', 10, sts)
      await copy(bot, msg, m, sts)
    except Exception as e:
+     if temp.SHUTTING_DOWN:
+        raise   # bot is restarting: don't count this message as lost, it is redone after the restart
      print(e)
      sts.add('deleted')
         
@@ -222,6 +238,7 @@ async def stop(client, user):
    except:
      pass 
    await db.rmve_frwd(user)
+   await db.del_fwd_job(user)     # finished / cancelled / failed -> nothing to continue
    temp.forwardings -= 1
    temp.lock[user] = False 
     
@@ -231,6 +248,58 @@ async def send(bot, user, text):
    except:
       pass 
      
+# ------------------------------------------------------------ keep progress / continue after restart
+async def save_progress(user, m, sts):
+   """Save where the forward is, so it can continue after a bot restart."""
+   if temp.CANCEL.get(user):
+      return
+   try:
+      snap = dict(sts.data[sts.id])
+      start = snap.pop('start', 0)
+      await db.save_fwd_job(user, {
+         'frwd_id': sts.id,
+         'chat_id': m.chat.id if m else user,
+         'msg_id': m.id if m else 0,
+         'elapsed': (time.time() - start) if start else 0,
+         'sts': snap})
+   except Exception as e:
+      logger.error(f"Could not save forward progress: {e}")
+
+
+async def _resume_one(bot, job):
+   user, frwd_id = job['user_id'], job['frwd_id']
+   try:
+      if temp.CANCEL.get(user) or not await db.get_fwd_job(user):
+         return   # the user stopped it in the meantime
+      m = None
+      try:
+         m = await bot.get_messages(job['chat_id'], job['msg_id'])
+         if not m or m.empty:
+            m = None
+      except Exception:
+         m = None
+      if m is None:   # old status message is gone -> make a new one
+         m = await bot.send_message(user, "♻️ Rᴇꜱᴜᴍɪɴɢ ʏᴏᴜʀ ꜰᴏʀᴡᴀʀᴅ...")
+      STS(frwd_id).restore(job)
+      await run_forward(user, frwd_id, m, resumed=True)
+   except Exception as e:
+      logger.error(f"Could not resume forward of {user}: {e}")
+
+
+async def resume_forwards(bot):
+   """After a restart: continue every forward that was still running. Only Cancel / finishing removes a forward."""
+   await asyncio.sleep(10)
+   try:
+      jobs = await db.get_fwd_jobs()
+   except Exception as e:
+      logger.error(f"Could not read saved forwards: {e}")
+      return
+   for job in jobs:
+      logger.info(f"Resuming forward of user {job.get('user_id')} from message {job.get('sts', {}).get('fetched')}")
+      asyncio.create_task(_resume_one(bot, job))
+      await asyncio.sleep(3)
+
+
 # ------------------------------------------------------------ caption builder
 CAPTION_BRAND = "Goflix files"   # extra line in the default caption ("" removes it)
 
@@ -418,6 +487,7 @@ async def terminate_frwding(bot, m):
     user_id = m.from_user.id 
     temp.lock[user_id] = False
     temp.CANCEL[user_id] = True 
+    await db.del_fwd_job(user_id)   # user stopped it -> do not continue after a restart
     await m.answer("Forwarding Cancelled !", show_alert=True)
           
 
