@@ -13,6 +13,11 @@ It works with a normal bot or with your own user account (userbot), so it can al
 - Skip duplicate messages
 - Filter message types, and skip files by extension, keyword or size
 - A running forward is saved and continues by itself after a bot restart
+- Pause and Resume button on a running forward
+- Allow or skip HDTC and PreDVD files (buttons in `/settings` > Filters)
+- Delay between files (`/settings` > Extra Settings > Delay), to avoid Telegram flood waits
+- `/status` shows your running forward at any time
+- New users must be approved by the owner before they can use the bot
 
 ## Commands
 
@@ -23,6 +28,7 @@ It works with a normal bot or with your own user account (userbot), so it can al
 | `/autoforward` (or `/auto`) | Copy new posts automatically |
 | `/autolist` | Show running auto forwards |
 | `/autostop` | Stop an auto forward |
+| `/status` | Show your running forward (with Refresh, Pause and Cancel buttons) |
 | `/unequify` | Delete duplicate files in a channel |
 | `/settings` | Add bots, channels, caption, button, filters and more |
 | `/reset` | Reset your settings |
@@ -38,6 +44,9 @@ Owner only (the ids in `OWNER_ID`):
 | `/broadcast` | Send a message to all users (reply to a message) |
 | `/restart` | Restart the bot |
 | `/resetall` | Reset the settings of all users |
+| `/pending` | Show the users waiting for approval, with Approve / Reject buttons |
+| `/approve user_id` | Approve a user |
+| `/revoke user_id` | Take away a user's access (his running forward is stopped) |
 
 ### Command list for BotFather
 
@@ -50,6 +59,7 @@ fwd - Forward messages (short)
 autoforward - Auto forward new posts
 autolist - Show running auto forwards
 autostop - Stop an auto forward
+status - Show your running forward
 unequify - Delete duplicate files in a channel
 settings - Change your settings
 reset - Reset your settings
@@ -63,7 +73,31 @@ donate - Support the bot
 2. Make that bot or account an admin in the target channel.
 3. Send `/forward`, then follow the steps: choose the target, send the last message (or its link) of the source channel, and say how many messages to skip.
 
-Press **Cancel** on the status message to stop a forward.
+Press **Pause** on the status message to hold the forward and **Resume** to continue. Press **Cancel** to stop it for good.
+If the status message is lost or far up the chat, send `/status` to get it again.
+
+## HDTC and PreDVD files
+
+In `/settings` > Filters there are two buttons, **HDTC Files** and **PreDVD Files**:
+
+- ✅ the files are forwarded (this is the default)
+- ❌ the files are skipped, they are not forwarded and are counted as "Filtered"
+
+The type is taken from the file name and the caption (for example `HDTC`, `HD-TC`, `PreDVD`, `Pre-DVD`, `PreDVDRip`). It works for `/forward` and `/autoforward`.
+
+## Delay
+
+`/settings` > Extra Settings > Delay sets the time between two files: Auto (1 second for a bot, 10 seconds for a userbot), or 2, 3, 5, 10, 15, 20, 30 or 60 seconds. A longer delay helps when Telegram makes the bot wait (flood wait). A change applies to a running forward within a few files.
+
+## Approval of new users
+
+By default a new user cannot use the bot until the owner approves him:
+
+1. The new user sends any message and gets "Waiting for approval".
+2. Every id in `OWNER_ID` gets a message with the name and id, and **Approve** / **Reject** buttons.
+3. After Approve the user gets a message and can use the bot. Only that user is approved, not everybody.
+
+Users who were already using the bot before this feature stay approved. Use `/pending`, `/approve user_id` and `/revoke user_id` to manage users. Set `NEED_APPROVAL=False` to turn this off.
 
 ## Caption
 
@@ -122,6 +156,7 @@ Lines with an empty duration or language are removed automatically.
 | `OWNER_ID` | yes | Owner Telegram ids, separated by spaces |
 | `BOT_SESSION` | no | Session name (default `forward-bot`) |
 | `PORT` | no | Web server port (default `8080`) |
+| `NEED_APPROVAL` | no | `True` (default): the owner must approve new users. `False`: everybody can use the bot |
 | `START_PIC` | no | Image link(s) for the start message, separated by spaces |
 
 ## Run
