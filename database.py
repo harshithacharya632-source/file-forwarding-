@@ -75,6 +75,36 @@ class Database:
             return default
         return user.get('ban_status', default)
 
+    # ---- access: the owner approves every new user
+    async def get_access(self, id):
+        """True = approved, False = waiting / rejected, None = never seen.
+        Users that existed before this feature have no 'approved' field -> they stay approved."""
+        user = await self.col.find_one({'id': int(id)})
+        if not user:
+            return None
+        return bool(user.get('approved', True))
+
+    async def get_user(self, id):
+        return await self.col.find_one({'id': int(id)})
+
+    async def add_pending_user(self, id, name, username=None):
+        user = self.new_user(int(id), name)
+        user.update(approved=False, rejected=False, username=username)
+        await self.col.insert_one(user)
+
+    async def set_access(self, id, approved, name=None):
+        await self.col.update_one(
+            {'id': int(id)},
+            {'$set': {'approved': bool(approved), 'rejected': not approved},
+             '$setOnInsert': {'name': name or '', 'ban_status': {'is_banned': False, 'ban_reason': ''}}},
+            upsert=True)
+
+    async def get_pending(self):
+        return [u async for u in self.col.find({'approved': False, 'rejected': {'$ne': True}})]
+
+    async def set_fwd_paused(self, user_id, paused):
+        await self.fjob.update_one({'user_id': int(user_id)}, {'$set': {'paused': bool(paused)}})
+
     async def get_all_users(self):
         return self.col.find({})
     
