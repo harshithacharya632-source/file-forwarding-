@@ -12,7 +12,7 @@ from pyrogram.types import (InlineKeyboardButton, InlineKeyboardMarkup, Callback
 from database import db
 from config import Config
 from .test import CLIENT, parse_buttons
-from .regix import custom_caption, media, blocked_quality
+from .regix import custom_caption, media, blocked_quality, settings_filtered, Pacer
 from .public import SYD_CHANNELS
 
 logger = logging.getLogger(__name__)
@@ -24,6 +24,7 @@ MAX_FAILS = 5       # give up on one message after this many failed tries
 _cl = CLIENT()
 _clients = {}
 _fails = {}
+_pacers = {}
 
 LINK_REGEX = re.compile(r"(https://)?(t\.me/|telegram\.me/|telegram\.dog/)(c/)?(\d+|[a-zA-Z_0-9]+)/(\d+)$")
 
@@ -65,7 +66,7 @@ async def missing_channels(bot, user_id):
     return out
 
 
-async def send_one(client, job, m, caption, forward_tag, protect, button):
+async def send_one(client, job, m, caption, forward_tag, protect, button, pacer=None):
     to_chat, from_chat = job['to_chat'], job['from_chat']
     while True:
         try:
@@ -84,6 +85,8 @@ async def send_one(client, job, m, caption, forward_tag, protect, button):
                                               reply_markup=button, protect_content=protect)
             return
         except FloodWait as e:
+            if pacer:
+                pacer.flood(e.value)
             await asyncio.sleep(e.value + 1)
 
 
@@ -108,10 +111,15 @@ async def process_job(bot, job):
     configs = await db.get_configs(user_id)
     disabled = await db.get_filters(user_id)
     button = parse_buttons(configs['button'] if configs['button'] else '')
+    base = int(configs.get('delay') or 0) or 1
+    pacer = _pacers.get(user_id)
+    if not pacer:
+        pacer = _pacers[user_id] = Pacer(user_id, base, watch=False)
+    pacer.base = float(base)
     for m in msgs:
-        if not m.service and not is_filtered(m, disabled) and not blocked_quality(m, configs):
+        if not m.service and not settings_filtered(m, configs, disabled) and not blocked_quality(m, configs):
             try:
-                await send_one(client, job, m, configs['caption'], configs['forward_tag'], configs['protect'], button)
+                await send_one(client, job, m, configs['caption'], configs['forward_tag'], configs['protect'], button, pacer)
             except Exception as e:
                 key = (str(job['_id']), m.id)
                 _fails[key] = _fails.get(key, 0) + 1
@@ -124,7 +132,7 @@ async def process_job(bot, job):
                     pass
         await db.auto.update_one({'_id': job['_id']}, {'$set': {'last_id': m.id}})
         job['last_id'] = m.id
-        await asyncio.sleep(int(configs.get('delay') or 0) or 1)
+        await pacer.wait()
 
 
 async def auto_forward_loop(bot):
