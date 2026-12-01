@@ -77,3 +77,6 @@ def get_readable_time(seconds: int) -> str:
 
 
 
+# MrSyD
+# Telegram Channel @Bot_Cracker
+# Developer @syd_xyz
