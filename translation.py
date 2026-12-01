@@ -1,4 +1,3 @@
-
 import os
 from config import Config
 
@@ -19,6 +18,7 @@ class Translation(object):
 ⏣ __/autoforward - Auto Forward New Posts__
 ⏣ __/autolist - Running Auto Forwards__
 ⏣ __/autostop - Stop Auto Forward__
+⏣ __/status - Sʜᴏᴡ Yᴏᴜʀ Rᴜɴɴɪɴɢ Fᴏʀᴡᴀʀᴅ__
 ⏣ __/unequify - Dᴇʟᴇᴛᴇ Dᴜᴩʟɪᴄᴀᴛᴇ Mᴇꜱꜱᴀɢᴇꜱ Iɴ Cʜᴀɴɴᴇʟꜱ__
 ⏣ __/settings - Cᴏɴꜰɪɢᴜʀᴇ Yᴏᴜʀ Sᴇᴛᴛɪɴɢꜱ__
 ⏣ __/reset - Rᴇꜱᴇᴛ Yᴏᴜʀ Sᴇᴛᴛɪɴɢꜱ__
@@ -32,6 +32,9 @@ class Translation(object):
 ► __Sᴋɪᴩ Dᴜᴩʟɪᴄᴀᴛᴇ Mᴇꜱꜱᴀɢᴇꜱ__
 ► __Fɪʟᴛᴇʀ Tʏᴩᴇ Oꜰ Mᴇꜱꜱᴀɢᴇꜱ__
 ► __Sᴋɪᴩ Mᴇꜱꜱᴀɢᴇꜱ Bᴀꜱᴇᴅ Oɴ Exᴛᴇɴꜱɪᴏɴꜱ & Kᴇʏᴡᴏʀᴅ & Sɪᴢᴇ__
+► __Pᴀᴜꜱᴇ & Rᴇꜱᴜᴍᴇ A Fᴏʀᴡᴀʀᴅ__
+► __Aʟʟᴏᴡ Oʀ Sᴋɪᴩ HDTC & PʀᴇDVD Fɪʟᴇꜱ__
+► __Sᴇᴛ A Dᴇʟᴀʏ Bᴇᴛᴡᴇᴇɴ Fɪʟᴇꜱ__
 """
   
   HOW_USE_TXT = """<b><u>⚠️ Bᴇꜰᴏʀᴇ Fᴏʀᴡᴀʀᴅ :</b></u>
@@ -110,6 +113,3 @@ Bᴇꜰᴏʀ Fᴏʀᴡᴀʀᴅɪɴɢ Tʜᴇ Mᴇꜱꜱᴀɢᴇꜱ Cʟɪᴄᴋ T�
 <i>° Iꜰ Tʜᴇ <b>Sᴏᴜʀᴄᴇ Cʜᴀᴛ</b> Iꜱ Pʀɪᴠᴀᴛᴇ Yᴏᴜʀ Userbot Mᴜꜱᴛ Bᴇ Mᴇᴍʙᴇʀ Or Yᴏᴜʀ Bᴏᴛ Mᴜꜱᴛ Bᴇ Aᴅᴍɪɴ Iɴ Tʜᴇʀᴇ Aʟꜱᴏ</i>
 
 <b>Iꜰ Tʜᴇ Aʙᴏᴠᴇ Iꜱ Cʜᴇᴄᴋᴇᴅ Tʜᴇɴ Tʜᴇ Yᴇꜱ Bᴜᴛᴛᴏɴ Cᴀɴ Bᴇ Cʟɪᴄᴋᴇᴅ</b>"""
-
-
-
