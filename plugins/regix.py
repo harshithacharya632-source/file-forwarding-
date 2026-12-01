@@ -96,6 +96,9 @@ async def run_forward(user, frwd_id, m, resumed=False):
         try:
           MSG = []
           pling=0
+          pacer = Pacer(user, sleep)
+          sts.pacer = pacer
+          disabled = await db.get_filters(user)
           await save_progress(user, m, sts)
           await edit(m, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', 10, sts)
           print(f"Starting Forwarding Process... From :{sts.get('FROM')} To: {sts.get('TO')} Totel: {sts.get('limit')} Stats : {sts.get('skip')})")
@@ -117,6 +120,8 @@ async def run_forward(user, frwd_id, m, resumed=False):
                 if pling %20 == 0: 
                    cfg = await db.get_configs(user)          # settings changed meanwhile (delay, HDTC / PreDVD) apply at once
                    sleep = pick_delay(cfg, _bot['is_bot'])
+                   pacer.base = float(sleep)
+                   disabled = await db.get_filters(user)
                    await edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', 10, sts)
                 pling += 1
                 sts.add('fetched')
@@ -129,7 +134,7 @@ async def run_forward(user, frwd_id, m, resumed=False):
                 if message.empty or message.service:
                    sts.add('deleted')
                    continue
-                if blocked_quality(message, cfg):          # HDTC / PreDVD switched off -> skip this file
+                if blocked_quality(message, cfg) or settings_filtered(message, cfg, disabled):          # HDTC / PreDVD switched off -> skip this file
                    sts.add('filtered')
                    continue
                 if forward_tag:
@@ -148,7 +153,7 @@ async def run_forward(user, frwd_id, m, resumed=False):
                    details = {"msg_id": message.id, "media": media(message), "caption": new_caption, 'button': button, "protect": protect}
                    await copy(client, details, m, sts)
                    sts.add('total_files')
-                   await asyncio.sleep(sleep) 
+                   await pacer.wait(lambda secs: edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', secs, sts))
         except Exception as e:
             if temp.SHUTTING_DOWN:
                return   # bot is restarting: the saved progress continues after the restart
@@ -181,8 +186,11 @@ async def copy(bot, msg, m, sts):
               reply_markup=msg.get('button'),
               protect_content=msg.get("protect"))
    except FloodWait as e:
+     pacer = getattr(sts, 'pacer', None)
+     if pacer:
+        pacer.flood(e.value)       # go a little slower from now on
      await edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', e.value, sts)
-     await asyncio.sleep(e.value)
+     await asyncio.sleep(e.value + 1)
      await edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', 10, sts)
      await copy(bot, msg, m, sts)
    except Exception as e:
@@ -353,6 +361,95 @@ def pick_delay(cfg, is_bot):
    except (TypeError, ValueError):
       d = 0
    return d if d > 0 else (1 if is_bot else 10)
+
+# ---------------- speed control: files in rounds, a break after every round, slows down by itself on FloodWait
+FILES_BEFORE_BREAK = 30   # send this many files, then take a break
+BREAK_SECONDS = 20        # length of that break (grows by itself if Telegram still says FloodWait)
+MAX_EXTRA_DELAY = 5.0     # most seconds that can be added between two files after FloodWaits
+MAX_BREAK_SECONDS = 120
+_PACE = {}                # what was learned per user (kept until the bot restarts)
+
+async def nap(user, seconds, watch=True):
+   """Sleep, but wake up at once if the forward is cancelled / the bot stops."""
+   end = time.monotonic() + seconds
+   while True:
+      left = end - time.monotonic()
+      if left <= 0 or (watch and (temp.CANCEL.get(user) or temp.SHUTTING_DOWN)):
+         return
+      await asyncio.sleep(min(1, left))
+
+class Pacer:
+   """Keeps the forward speed just under Telegram's flood limit.
+   - every file waits the user's delay (+ extra learned from FloodWaits)
+   - after FILES_BEFORE_BREAK files there is a break of BREAK_SECONDS
+   - a FloodWait makes the delay and the break longer; 3 calm rounds make them shorter again."""
+   def __init__(self, user, base, watch=True):
+      self.user, self.base, self.watch = user, float(base), watch
+      learned = _PACE.get(user, {})
+      self.extra = learned.get('extra', 0.0)
+      self.rest = learned.get('rest', BREAK_SECONDS)
+      self.count = 0
+      self.calm = 0
+
+   @property
+   def delay(self):
+      return self.base + self.extra
+
+   def _save(self):
+      _PACE[self.user] = {'extra': self.extra, 'rest': self.rest}
+
+   def flood(self, seconds=0):
+      self.extra = min(self.extra + 0.5, MAX_EXTRA_DELAY)
+      self.rest = min(self.rest + 10, MAX_BREAK_SECONDS)
+      self.count = 0
+      self.calm = 0
+      self._save()
+
+   async def wait(self, on_break=None):
+      """Call after every file that was sent."""
+      self.count += 1
+      if self.count < FILES_BEFORE_BREAK:
+         return await nap(self.user, self.delay, self.watch)
+      self.count = 0
+      self.calm += 1
+      if self.calm >= 3 and (self.extra > 0 or self.rest > BREAK_SECONDS):
+         self.extra = max(0.0, self.extra - 0.25)
+         self.rest = max(BREAK_SECONDS, self.rest - 5)
+         self.calm = 0
+         self._save()
+      if on_break:
+         try: await on_break(int(self.rest))
+         except Exception: pass
+      await nap(self.user, self.rest, self.watch)
+      if on_break:
+         try: await on_break(10)
+         except Exception: pass
+
+# ---------------- /settings filters (message types, extension, keywords, size)
+def settings_filtered(msg, cfg, disabled):
+   """True if the user's /settings say this message must NOT be forwarded."""
+   for kind in disabled:                                  # message type switched OFF (photo, audio, ...)
+      if getattr(msg, kind, None):
+         return True
+   obj = getattr(msg, msg.media.value, None) if getattr(msg, 'media', None) else None
+   name = (getattr(obj, 'file_name', None) or '').lower()
+   exts = [e.strip().lower().lstrip('.') for e in (cfg.get('extension') or []) if e and e.strip()]
+   if exts and name and any(name.endswith('.' + e) for e in exts):      # extension not wanted
+      return True
+   words = [k.strip().lower() for k in (cfg.get('keywords') or []) if k and k.strip()]
+   if words:                                              # only files with one of these words
+      hay = f"{name} {msg.caption or ''} {msg.text or ''}".lower()
+      if not any(w in hay for w in words):
+         return True
+   limit_mb = cfg.get('file_size') or 0
+   size = getattr(obj, 'file_size', None)
+   if limit_mb and size:
+      mb = size / (1024 * 1024)
+      if cfg.get('size_limit') is True and mb <= limit_mb:    # "more than X MB" are forwarded
+         return True
+      if cfg.get('size_limit') is False and mb >= limit_mb:   # "less than X MB" are forwarded
+         return True
+   return False
 
 async def is_cancelled(client, user, msg, sts):
    if temp.CANCEL.get(user)==True:
@@ -544,10 +641,13 @@ async def resume_forwards(bot):
 
 # ------------------------------------------------------------ caption builder
 CAPTION_BRAND = "Goflix files"   # extra line in the default caption ("" removes it)
+DEFAULT_LANG = os.environ.get("DEFAULT_LANG", "")   # used when the file name has no language, e.g. "English" ("" = no Lang line)
+IGNORE_OLD_SAVED_CAPTION = True  # a caption saved in /settings is used only if it contains {duration} or {lang}
 
 LANGUAGES = ["tamil", "telugu", "hindi", "malayalam", "kannada", "english", "bengali", "marathi",
              "punjabi", "gujarati", "bhojpuri", "urdu", "odia", "korean", "japanese", "chinese",
              "spanish", "french", "german", "russian", "arabic", "thai", "turkish", "indonesian"]
+LANG_SHORT = {"tam": "Tamil", "tel": "Telugu", "hin": "Hindi", "mal": "Malayalam", "kan": "Kannada", "eng": "English"}
 
 _ANCHOR = re.compile(r'<a\s[^>]*>.*?</a>', re.I | re.S)
 _URL = re.compile(r'(?:https?://|www\.|t\.me/|telegram\.me/|telegram\.dog/)[^\s<]+', re.I)
@@ -600,8 +700,9 @@ def detect_lang(text):
   found = []
   for i, tok in enumerate(tokens):
     nxt = tokens[i + 1] if i + 1 < len(tokens) else ''
-    if tok in LANGUAGES and not nxt.startswith(('sub', 'esub')) and tok.title() not in found:
-      found.append(tok.title())
+    name = tok.title() if tok in LANGUAGES else LANG_SHORT.get(tok)
+    if name and not nxt.startswith(('sub', 'esub')) and name not in found:
+      found.append(name)
   return ', '.join(found)
 
 
@@ -636,13 +737,13 @@ _EMPTY_FIELD = re.compile(r'^(?:file\s+)?(?:duration|lang|language)\s*:\s*(?:n/a
 def tidy_caption(text, title):
   """Drop empty 'Lang :' / 'File Duration :' lines (no language in the name -> no Lang line)
   and any repeat of the file name, so the name shows only once."""
-  key = re.sub(r'\s+', ' ', (title or '')).strip().lower()
+  key = re.sub(r'[\s_.]+', ' ', (title or '')).strip().lower()
   out, seen = [], False
   for line in (text or '').splitlines():
     plain = re.sub(r'<[^>]+>', '', _html.unescape(line)).strip()
     if _EMPTY_FIELD.match(plain):
       continue
-    if key and re.sub(r'\s+', ' ', plain).lower() == key:
+    if key and re.sub(r'[\s_.]+', ' ', plain).strip().lower() == key:
       if seen:
         continue
       seen = True
@@ -668,8 +769,9 @@ def custom_caption(msg, caption):
     title = name or (plain.splitlines()[0] if plain else '')
     duration = fmt_duration(getattr(obj, 'duration', None))
     size = fmt_size(getattr(obj, 'file_size', None))
-    lang = detect_lang(title) or detect_lang(plain)
-    if caption:
+    lang = detect_lang(title) or detect_lang(plain) or DEFAULT_LANG
+    use_saved = caption and (not IGNORE_OLD_SAVED_CAPTION or '{duration}' in caption or '{lang}' in caption)
+    if use_saved:
       try:
         return tidy_caption(caption.format(filename=_html.escape(title), size=size, duration=duration,
                                            lang=lang, caption=cleaned_html), title)
