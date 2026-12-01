@@ -188,7 +188,7 @@ async def copy(bot, msg, m, sts):
    except FloodWait as e:
      pacer = getattr(sts, 'pacer', None)
      if pacer:
-        pacer.flood(e.value)       # go a little slower from now on
+        pacer.flood(e.value)       # new round of files starts after the wait
      await edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', e.value, sts)
      await asyncio.sleep(e.value + 1)
      await edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', 10, sts)
@@ -364,8 +364,9 @@ def pick_delay(cfg, is_bot):
 
 # ---------------- speed control: files in rounds, a break after every round, slows down by itself on FloodWait
 FILES_BEFORE_BREAK = 30   # send this many files, then take a break
-BREAK_SECONDS = 20        # length of that break (grows by itself if Telegram still says FloodWait)
-MAX_EXTRA_DELAY = 5.0     # most seconds that can be added between two files after FloodWaits
+BREAK_SECONDS = 30        # length of that break
+ADAPTIVE_SLOWDOWN = False # True = every FloodWait also makes the delay / break longer (safer but slower). False = fixed speed
+MAX_EXTRA_DELAY = 5.0     # (only if ADAPTIVE_SLOWDOWN) most seconds that can be added between two files
 MAX_BREAK_SECONDS = 120
 _PACE = {}                # what was learned per user (kept until the bot restarts)
 
@@ -380,12 +381,13 @@ async def nap(user, seconds, watch=True):
 
 class Pacer:
    """Keeps the forward speed just under Telegram's flood limit.
-   - every file waits the user's delay (+ extra learned from FloodWaits)
+   - every file waits the user's delay from /settings (default 1 s)
    - after FILES_BEFORE_BREAK files there is a break of BREAK_SECONDS
-   - a FloodWait makes the delay and the break longer; 3 calm rounds make them shorter again."""
+   - if Telegram sends a FloodWait the bot waits it out and a new round of files starts
+   - only with ADAPTIVE_SLOWDOWN = True: FloodWaits also make delay and break longer (3 calm rounds make them shorter)."""
    def __init__(self, user, base, watch=True):
       self.user, self.base, self.watch = user, float(base), watch
-      learned = _PACE.get(user, {})
+      learned = _PACE.get(user, {}) if ADAPTIVE_SLOWDOWN else {}
       self.extra = learned.get('extra', 0.0)
       self.rest = learned.get('rest', BREAK_SECONDS)
       self.count = 0
@@ -399,10 +401,12 @@ class Pacer:
       _PACE[self.user] = {'extra': self.extra, 'rest': self.rest}
 
    def flood(self, seconds=0):
+      self.count = 0          # Telegram already made us wait -> a new round of files starts
+      self.calm = 0
+      if not ADAPTIVE_SLOWDOWN:
+         return
       self.extra = min(self.extra + 0.5, MAX_EXTRA_DELAY)
       self.rest = min(self.rest + 10, MAX_BREAK_SECONDS)
-      self.count = 0
-      self.calm = 0
       self._save()
 
    async def wait(self, on_break=None):
@@ -412,7 +416,7 @@ class Pacer:
          return await nap(self.user, self.delay, self.watch)
       self.count = 0
       self.calm += 1
-      if self.calm >= 3 and (self.extra > 0 or self.rest > BREAK_SECONDS):
+      if ADAPTIVE_SLOWDOWN and self.calm >= 3 and (self.extra > 0 or self.rest > BREAK_SECONDS):
          self.extra = max(0.0, self.extra - 0.25)
          self.rest = max(BREAK_SECONDS, self.rest - 5)
          self.calm = 0
