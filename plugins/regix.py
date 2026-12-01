@@ -6,6 +6,8 @@ import math
 import time
 import asyncio 
 import logging
+import aiohttp
+import types as _types
 from .utils import STS
 from database import db 
 from .test import CLIENT , start_clone_bot
@@ -40,7 +42,7 @@ async def pub_(bot, message):
     if i.TO in temp.IS_FRWD_CHAT:
       return await message.answer("In Target Chat A Task Is Progressing. Please Wait Until Task Complete", show_alert=True)
     m = await msg_edit(message.message, "Verifying Your Data's, Please Wait.")
-    await run_forward(user, frwd_id, m)
+    await run_with_retry(user, frwd_id, m)
 
 
 async def run_forward(user, frwd_id, m, resumed=False):
@@ -49,22 +51,34 @@ async def run_forward(user, frwd_id, m, resumed=False):
     i = sts.get(full=True)
     _bot, caption, forward_tag, data, protect, button = await sts.get_data(user)
     if not _bot:
+      if resumed:
+         await db.del_fwd_job(user)   # no bot any more: nothing to continue with
       return await msg_edit(m, "You Didn't Added Any Bot. Please Add A Bot Using /settings !", wait=True)
     try:
       client = await start_clone_bot(CLIENT.client(_bot))
     except Exception as e:  
+      if resumed:
+         return f"<b>Error :</b>\n<code>{e}</code>"   # tried again by run_with_retry
       return await m.edit(e)
     await msg_edit(m, "Processing...")
     try: 
        await client.get_messages(sts.get("FROM"), sts.get("limit"))
     except:
-       await msg_edit(m, f"Source Chat May Be A Private Channel / Group. Use Userbot (User Must Be Member Over There) Or  If Make Your [Bot](t.me/{_bot['username']}) An Admin Over There", retry_btn(frwd_id), True)
+       text = f"Source Chat May Be A Private Channel / Group. Use Userbot (User Must Be Member Over There) Or  If Make Your [Bot](t.me/{_bot['username']}) An Admin Over There"
+       if resumed:
+          await stop(client, user, keep_job=True)
+          return text   # tried again by run_with_retry
+       await msg_edit(m, text, retry_btn(frwd_id), True)
        return await stop(client, user)
     try:
        k = await client.send_message(i.TO, "Tᴇꜱᴛɪɴɢ......")
        await k.delete()
     except:
-       await msg_edit(m, f"Please Make Your [UserBot / Bot](t.me/{_bot['username']}) Admin In Target Channel With Full Permissions", retry_btn(frwd_id), True)
+       text = f"Please Make Your [UserBot / Bot](t.me/{_bot['username']}) Admin In Target Channel With Full Permissions"
+       if resumed:
+          await stop(client, user, keep_job=True)
+          return text   # tried again by run_with_retry
+       await msg_edit(m, text, retry_btn(frwd_id), True)
        return await stop(client, user)
     temp.forwardings += 1
     await db.add_frwd(user)
@@ -92,6 +106,8 @@ async def run_forward(user, frwd_id, m, resumed=False):
                    return
                 if not forward_tag:
                    await save_progress(user, m, sts)   # everything before this message is done
+                if temp.SHUTTING_DOWN:
+                   return   # bot is stopping: the next start continues from the saved position
                 if pling %20 == 0: 
                    await edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', 10, sts)
                 pling += 1
@@ -125,9 +141,10 @@ async def run_forward(user, frwd_id, m, resumed=False):
         except Exception as e:
             if temp.SHUTTING_DOWN:
                return   # bot is restarting: the saved progress continues after the restart
-            await msg_edit(m, f'<b>Error :</b>\n<code>{e}</code>', wait=True)
-            temp.IS_FRWD_CHAT.remove(sts.TO)
-            return await stop(client, user)
+            if sts.TO in temp.IS_FRWD_CHAT:
+               temp.IS_FRWD_CHAT.remove(sts.TO)
+            await stop(client, user, keep_job=True)
+            return f'<b>Error :</b>\n<code>{e}</code>'   # tried again by run_with_retry
         temp.IS_FRWD_CHAT.remove(sts.TO)
         await send(client, user, "Fᴏʀᴡᴀʀᴅɪɴɢ Cᴏᴍᴩʟᴇᴛᴇᴅ 😇")
         await edit(m, 'Completed', "completed", sts) 
@@ -232,13 +249,14 @@ async def is_cancelled(client, user, msg, sts):
       return True 
    return False 
 
-async def stop(client, user):
+async def stop(client, user, keep_job=False):
    try:
      await client.stop()
    except:
      pass 
    await db.rmve_frwd(user)
-   await db.del_fwd_job(user)     # finished / cancelled / failed -> nothing to continue
+   if not keep_job:
+      await db.del_fwd_job(user)  # finished / cancelled -> nothing to continue
    temp.forwardings -= 1
    temp.lock[user] = False 
     
@@ -266,29 +284,135 @@ async def save_progress(user, m, sts):
       logger.error(f"Could not save forward progress: {e}")
 
 
+class BotApiMessage:
+   """The status message, edited with plain web requests (Bot API).
+   A fresh server (for example a Koyeb restart) has no saved Telegram session, so the bot does not
+   know the user yet and Pyrogram cannot edit or send to them until they write again.
+   The Bot API has no such limit, so the forward can continue by itself."""
+   def __init__(self, chat_id, msg_id):
+      self.chat = _types.SimpleNamespace(id=chat_id)
+      self.id = msg_id
+
+   @staticmethod
+   async def _call(method, payload):
+      url = f"https://api.telegram.org/bot{Config.BOT_TOKEN}/{method}"
+      async with aiohttp.ClientSession() as session:
+         async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=30)) as r:
+            return await r.json()
+
+   @staticmethod
+   def _markup(reply_markup):
+      if not reply_markup:
+         return None
+      rows = []
+      for row in reply_markup.inline_keyboard:
+         out = []
+         for b in row:
+            d = {'text': b.text}
+            if b.url:
+               d['url'] = b.url
+            elif b.callback_data is not None:
+               cd = b.callback_data
+               d['callback_data'] = cd.decode() if isinstance(cd, bytes) else cd
+            out.append(d)
+         rows.append(out)
+      return {'inline_keyboard': rows}
+
+   @staticmethod
+   def _to_html(text):
+      def link(m):
+         url = m.group(2)
+         if not re.match(r'^(https?|tg)://', url):
+            url = 'https://' + url
+         return f'<a href="{url}">{m.group(1)}</a>'
+      return re.sub(r'\[([^\]]+)\]\(([^)\s]+)\)', link, str(text))
+
+   @classmethod
+   async def send(cls, chat_id, text):
+      try:
+         r = await cls._call('sendMessage', {'chat_id': chat_id, 'text': text, 'parse_mode': 'HTML'})
+         if r.get('ok'):
+            return cls(chat_id, r['result']['message_id'])
+      except Exception as e:
+         logger.error(f"Could not send status message: {e}")
+      return cls(chat_id, 0)
+
+   async def edit(self, text, reply_markup=None):
+      if not self.id:
+         return None
+      payload = {'chat_id': self.chat.id, 'message_id': self.id, 'text': self._to_html(text),
+                 'parse_mode': 'HTML', 'disable_web_page_preview': True}
+      markup = self._markup(reply_markup)
+      if markup:
+         payload['reply_markup'] = markup
+      try:
+         r = await self._call('editMessageText', payload)
+         if not r.get('ok') and 'parse entities' in str(r.get('description', '')).lower():
+            payload.pop('parse_mode')
+            payload['text'] = re.sub(r'<[^>]+>', '', payload['text'])
+            r = await self._call('editMessageText', payload)
+      except Exception as e:
+         logger.error(f"Status message edit failed: {e}")
+         return None
+      if r.get('ok'):
+         return self
+      desc = str(r.get('description', ''))
+      if 'not modified' in desc:
+         raise MessageNotModified()
+      if r.get('error_code') == 429:
+         raise FloodWait(value=int((r.get('parameters') or {}).get('retry_after', 5)))
+      logger.error(f"Status message edit failed: {desc}")   # a deleted status message must not stop the forward
+      return None
+
+
+CANCEL_MARKUP = InlineKeyboardMarkup([[InlineKeyboardButton('✖️ Cᴀɴᴄᴇʟ ✖️', 'terminate_frwd')]])
+
+
+async def run_with_retry(user, frwd_id, m, resumed=False):
+   """Runs the forward. If something goes wrong the forward is NOT dropped: it is tried again
+   after a short wait (the Cancel button stops it for good)."""
+   delay = 30
+   for attempt in range(12):
+      res = await run_forward(user, frwd_id, m, resumed=resumed)
+      if not isinstance(res, str):
+         return
+      if temp.SHUTTING_DOWN or temp.CANCEL.get(user) or not await db.get_fwd_job(user):
+         return
+      logger.warning(f"Forward of user {user} failed, trying again in {delay}s: {res}")
+      await msg_edit(m, f"{res}\n\n♻️ Trying again in {delay} seconds. Press Cancel to stop.", CANCEL_MARKUP, True)
+      for _ in range(delay):
+         await asyncio.sleep(1)
+         if temp.CANCEL.get(user) or temp.SHUTTING_DOWN:
+            break
+      if temp.CANCEL.get(user) or temp.SHUTTING_DOWN:
+         return
+      job = await db.get_fwd_job(user)
+      if not job:
+         return
+      STS(frwd_id).restore(job)   # go back to the last saved position
+      delay = min(delay * 2, 300)
+      resumed = True
+   await msg_edit(m, f"{res}\n\nCould not continue. It will try again after the next restart.", None, True)
+
+
 async def _resume_one(bot, job):
    user, frwd_id = job['user_id'], job['frwd_id']
    try:
       if temp.CANCEL.get(user) or not await db.get_fwd_job(user):
          return   # the user stopped it in the meantime
-      m = None
-      try:
-         m = await bot.get_messages(job['chat_id'], job['msg_id'])
-         if not m or m.empty:
-            m = None
-      except Exception:
-         m = None
-      if m is None:   # old status message is gone -> make a new one
-         m = await bot.send_message(user, "♻️ Rᴇꜱᴜᴍɪɴɢ ʏᴏᴜʀ ꜰᴏʀᴡᴀʀᴅ...")
+      if job.get('chat_id') and job.get('msg_id'):
+         m = BotApiMessage(job['chat_id'], job['msg_id'])
+      else:
+         m = await BotApiMessage.send(user, "♻️ Rᴇꜱᴜᴍɪɴɢ ʏᴏᴜʀ ꜰᴏʀᴡᴀʀᴅ...")
       STS(frwd_id).restore(job)
-      await run_forward(user, frwd_id, m, resumed=True)
+      await run_with_retry(user, frwd_id, m, resumed=True)
    except Exception as e:
       logger.error(f"Could not resume forward of {user}: {e}")
 
 
 async def resume_forwards(bot):
    """After a restart: continue every forward that was still running. Only Cancel / finishing removes a forward."""
-   await asyncio.sleep(10)
+   await asyncio.sleep(20)
    try:
       jobs = await db.get_fwd_jobs()
    except Exception as e:
