@@ -31,6 +31,7 @@ TEXT = Translation.TEXT
 async def pub_(bot, message):
     user = message.from_user.id
     temp.CANCEL[user] = False
+    temp.PAUSE[user] = False
     frwd_id = message.data.split("_")[2]
     if temp.lock.get(user) and str(temp.lock.get(user))=="True":
       return await message.answer("Pʟᴇᴀꜱᴇ Wᴀɪᴛ Uɴᴛɪʟ Pʀᴇᴠɪᴏᴜꜱ Tᴀꜱᴋ Cᴏᴍᴩʟᴇᴛᴇ !", show_alert=True)
@@ -50,6 +51,7 @@ async def run_forward(user, frwd_id, m, resumed=False):
     sts = STS(frwd_id)
     i = sts.get(full=True)
     _bot, caption, forward_tag, data, protect, button = await sts.get_data(user)
+    cfg = await db.get_configs(user)
     if not _bot:
       if resumed:
          await db.del_fwd_job(user)   # no bot any more: nothing to continue with
@@ -85,10 +87,11 @@ async def run_forward(user, frwd_id, m, resumed=False):
     await send(client, user, "♻️ Fᴏʀᴡᴀʀᴅɪɴɢ Rᴇꜱᴜᴍᴇᴅ ᴀꜰᴛᴇʀ ʀᴇꜱᴛᴀʀᴛ" if resumed else "Fᴏʀᴡᴀʀᴅɪɴɢ Sᴛᴀʀᴛᴇᴅ 🗝️")
     if not resumed:
        sts.add(time=True)
-    sleep = 1 if _bot['is_bot'] else 10
+    sleep = pick_delay(cfg, _bot['is_bot'])
     await msg_edit(m, "Pʀᴏᴄᴄᴇꜱꜱɪɴɢ...") 
     temp.IS_FRWD_CHAT.append(i.TO)
     temp.lock[user] = locked = True
+    temp.ACTIVE[user] = frwd_id
     if locked:
         try:
           MSG = []
@@ -104,11 +107,16 @@ async def run_forward(user, frwd_id, m, resumed=False):
             ):
                 if await is_cancelled(client, user, m, sts):
                    return
+                await wait_if_paused(user, m, sts)
+                if await is_cancelled(client, user, m, sts):
+                   return
                 if not forward_tag:
                    await save_progress(user, m, sts)   # everything before this message is done
                 if temp.SHUTTING_DOWN:
                    return   # bot is stopping: the next start continues from the saved position
                 if pling %20 == 0: 
+                   cfg = await db.get_configs(user)          # settings changed meanwhile (delay, HDTC / PreDVD) apply at once
+                   sleep = pick_delay(cfg, _bot['is_bot'])
                    await edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', 10, sts)
                 pling += 1
                 sts.add('fetched')
@@ -121,6 +129,9 @@ async def run_forward(user, frwd_id, m, resumed=False):
                 if message.empty or message.service:
                    sts.add('deleted')
                    continue
+                if blocked_quality(message, cfg):          # HDTC / PreDVD switched off -> skip this file
+                   sts.add('filtered')
+                   continue
                 if forward_tag:
                    MSG.append(message.id)
                    notcompleted = len(MSG)
@@ -130,7 +141,7 @@ async def run_forward(user, frwd_id, m, resumed=False):
                       await forward(client, MSG, m, sts, protect)
                       sts.add('total_files', notcompleted)
                       await save_progress(user, m, sts)
-                      await asyncio.sleep(10)
+                      await asyncio.sleep(max(10, sleep))
                       MSG = []
                 else:
                    new_caption = custom_caption(message, caption)
@@ -212,34 +223,137 @@ async def msg_edit(msg, text, button=None, wait=None):
            await asyncio.sleep(e.value)
            return await msg_edit(msg, text, button, wait)
         
-async def edit(msg, title, status, sts):
+def _uid(sts):
+   try:
+      return int(str(sts.id).split('-')[0])
+   except Exception:
+      return 0
+
+def build_status(sts, status):
+   """The status text and its numbers (used by the status message and by /status)."""
    i = sts.get(full=True)
    status = 'Fᴏʀᴡᴀʀᴅɪɴɢ' if status == 10 else f"Sʟᴇᴇᴩɪɴɢ {status} s" if str(status).isnumeric() else status
-   percentage = "{:.0f}".format(float(i.fetched)*100/float(i.total))
-   
-   now = time.time()
-   diff = int(now - i.start)
-   speed = sts.divide(i.fetched, diff)
-   elapsed_time = round(diff) * 1000
-   time_to_completion = round(sts.divide(i.total - i.fetched, int(speed))) * 1000
-   estimated_total_time = elapsed_time + time_to_completion  
+   total = float(i.total) or 1.0
+   percentage = "{:.0f}".format(min(float(i.fetched) * 100 / total, 100))
+   diff = max(int(time.time() - i.start), 1) if i.start else 1
+   speed = max(i.fetched - i.skip, 0) / diff                      # messages per second
+   remaining_ms = round((i.total - i.fetched) / speed * 1000) if speed > 0 and i.total > i.fetched else 0
+   elapsed_ms = diff * 1000
+   estimated_total_time = elapsed_ms + remaining_ms
    progress = "▰{0}{1}".format(
-       ''.join(["▰" for i in range(math.floor(int(percentage) / 10))]),
-       ''.join(["▱" for i in range(10 - math.floor(int(percentage) / 10))]))
-   button =  [[InlineKeyboardButton(title, f'fwrdstatus#{status}#{estimated_total_time}#{percentage}#{i.id}')]]
-   estimated_total_time = TimeFormatter(milliseconds=estimated_total_time)
-   estimated_total_time = estimated_total_time if estimated_total_time != '' else '0 s'
+       ''.join(["▰" for _ in range(math.floor(int(percentage) / 10))]),
+       ''.join(["▱" for _ in range(10 - math.floor(int(percentage) / 10))]))
+   if status in ["cancelled", "completed"]:
+      last = f"⏱ <b>Tɪᴍᴇ :</b> <code>{TimeFormatter(milliseconds=elapsed_ms) or '0 s'}</code>"
+   else:
+      last = f"⏰ <b>Eᴛᴀ :</b> <code>{TimeFormatter(milliseconds=remaining_ms) or '0 s'}</code>"
+   text = TEXT.format(i.fetched, i.total_files, i.duplicate, i.deleted, i.skip, i.filtered, status, percentage,
+                      f"{progress}\n\n{last}")
+   return text, status, estimated_total_time, percentage, i
 
-   text = TEXT.format(i.fetched, i.total_files, i.duplicate, i.deleted, i.skip, status, percentage, estimated_total_time, progress)
+def control_row(user):
+   """Pause / Resume and Cancel buttons of a running forward."""
+   paused = temp.PAUSE.get(user)
+   return [InlineKeyboardButton('▶️ Rᴇꜱᴜᴍᴇ' if paused else '⏸ Pᴀᴜꜱᴇ', 'resume_frwd' if paused else 'pause_frwd'),
+           InlineKeyboardButton('✖️ Cᴀɴᴄᴇʟ ✖️', 'terminate_frwd')]
+
+async def edit(msg, title, status, sts):
+   text, status, estimated_total_time, percentage, i = build_status(sts, status)
+   button = [[InlineKeyboardButton(title, f'fwrdstatus#{status}#{estimated_total_time}#{percentage}#{i.id}')]]
    if status in ["cancelled", "completed"]:
       button.append(
          [InlineKeyboardButton('◈ Uᴩᴅᴀᴛᴇ ◈', url='https://t.me/trendi_Backup'),
          InlineKeyboardButton('⦿ Sᴜᴩᴩᴏʀᴛ ⦿', url='https://t.me/Goflix_Disscussion')]
          )
    else:
-      button.append([InlineKeyboardButton('✖️ Cᴀɴᴄᴇʟ ✖️', 'terminate_frwd')])
+      button.append(control_row(_uid(sts)))
    await msg_edit(msg, text, InlineKeyboardMarkup(button))
-   
+
+def pause_state(user):
+   return 'Pᴀᴜꜱᴇᴅ ⏸' if temp.PAUSE.get(user) else 10
+
+def running_sts(user):
+   """The STS of the forward that is running for this user, or None."""
+   frwd_id = temp.ACTIVE.get(user)
+   sts = STS(frwd_id) if frwd_id else None
+   return sts if (sts and sts.verify() and temp.lock.get(user)) else None
+
+async def wait_if_paused(user, m, sts):
+   """Hold here while the user has paused the forward (Cancel still works)."""
+   if not temp.PAUSE.get(user):
+      return
+   await save_progress(user, m, sts)
+   await edit(m, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', pause_state(user), sts)
+   while temp.PAUSE.get(user) and not temp.CANCEL.get(user) and not temp.SHUTTING_DOWN:
+      await asyncio.sleep(2)
+   if not temp.CANCEL.get(user) and not temp.SHUTTING_DOWN:
+      await edit(m, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', 10, sts)
+
+@Client.on_callback_query(filters.regex(r'^(pause|resume)_frwd$'))
+async def pause_resume(bot, q):
+   user = q.from_user.id
+   sts = running_sts(user)
+   if not sts:
+      return await q.answer("No forward is running now.", show_alert=True)
+   pausing = q.data.startswith('pause')
+   temp.PAUSE[user] = pausing
+   try:
+      await db.set_fwd_paused(user, pausing)
+   except Exception as e:
+      logger.error(f"Could not save pause state: {e}")
+   await q.answer("⏸ Paused. Press Resume to continue." if pausing else "▶️ Resumed")
+   await edit(q.message, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', pause_state(user), sts)
+
+@Client.on_message(filters.private & filters.command(['status']))
+async def my_status(bot, message):
+   """Shows the running forward of this user, even if the old status message is lost."""
+   user = message.from_user.id
+   sts = running_sts(user)
+   if sts:
+      text = build_status(sts, pause_state(user))[0]
+      markup = InlineKeyboardMarkup([[InlineKeyboardButton('🔄 Rᴇꜰʀᴇꜱʜ', 'refresh_frwd')], control_row(user)])
+      return await message.reply_text(text, reply_markup=markup, quote=True)
+   if await db.get_fwd_job(user):
+      return await message.reply_text("♻️ Your forward is saved and is starting again. Send /status again in a moment.", quote=True)
+   autos = await db.auto.count_documents({'user_id': user})
+   extra = f"\n\n🔁 Auto forwards running : {autos} (see /autolist)" if autos else ""
+   await message.reply_text("No forward is running now. Start one with /forward." + extra, quote=True)
+
+@Client.on_callback_query(filters.regex(r'^refresh_frwd$'))
+async def refresh_status(bot, q):
+   user = q.from_user.id
+   sts = running_sts(user)
+   if not sts:
+      return await q.answer("No forward is running now.", show_alert=True)
+   text = build_status(sts, pause_state(user))[0]
+   markup = InlineKeyboardMarkup([[InlineKeyboardButton('🔄 Rᴇꜰʀᴇꜱʜ', 'refresh_frwd')], control_row(user)])
+   await msg_edit(q.message, text, markup)
+   await q.answer("Updated")
+
+# ---------------- HDTC / PreDVD files and the delay between files
+_QUALITY = {
+   'hdtc': re.compile(r'(?<![a-z0-9])hd ?tc(?![a-z0-9])'),
+   'predvd': re.compile(r'(?<![a-z0-9])pre ?dvd(?: ?rip)?(?![a-z0-9])'),
+}
+
+def blocked_quality(msg, cfg):
+   """True if this file is HDTC / PreDVD and the user switched that type OFF in /settings -> skip the file."""
+   off = [k for k in _QUALITY if cfg.get(k, True) is False]
+   if not off or not getattr(msg, 'media', None):
+      return False
+   obj = getattr(msg, msg.media.value, None)
+   text = ' '.join(x for x in (getattr(obj, 'file_name', None), str(msg.caption) if msg.caption else None) if x)
+   text = re.sub(r'[\W_]+', ' ', text.lower())
+   return any(_QUALITY[k].search(text) for k in off)
+
+def pick_delay(cfg, is_bot):
+   """Seconds to wait between two files: the user's setting, or the default (1 s bot / 10 s userbot)."""
+   try:
+      d = int(cfg.get('delay') or 0)
+   except (TypeError, ValueError):
+      d = 0
+   return d if d > 0 else (1 if is_bot else 10)
+
 async def is_cancelled(client, user, msg, sts):
    if temp.CANCEL.get(user)==True:
       temp.IS_FRWD_CHAT.remove(sts.TO)
@@ -257,6 +371,8 @@ async def stop(client, user, keep_job=False):
    await db.rmve_frwd(user)
    if not keep_job:
       await db.del_fwd_job(user)  # finished / cancelled -> nothing to continue
+      temp.PAUSE.pop(user, None)
+      temp.ACTIVE.pop(user, None)
    temp.forwardings -= 1
    temp.lock[user] = False 
     
@@ -279,6 +395,7 @@ async def save_progress(user, m, sts):
          'chat_id': m.chat.id if m else user,
          'msg_id': m.id if m else 0,
          'elapsed': (time.time() - start) if start else 0,
+         'paused': bool(temp.PAUSE.get(user)),
          'sts': snap})
    except Exception as e:
       logger.error(f"Could not save forward progress: {e}")
@@ -405,6 +522,7 @@ async def _resume_one(bot, job):
       else:
          m = await BotApiMessage.send(user, "♻️ Rᴇꜱᴜᴍɪɴɢ ʏᴏᴜʀ ꜰᴏʀᴡᴀʀᴅ...")
       STS(frwd_id).restore(job)
+      temp.PAUSE[user] = bool(job.get('paused'))
       await run_with_retry(user, frwd_id, m, resumed=True)
    except Exception as e:
       logger.error(f"Could not resume forward of {user}: {e}")
@@ -611,6 +729,7 @@ async def terminate_frwding(bot, m):
     user_id = m.from_user.id 
     temp.lock[user_id] = False
     temp.CANCEL[user_id] = True 
+    temp.PAUSE[user_id] = False
     await db.del_fwd_job(user_id)   # user stopped it -> do not continue after a restart
     await m.answer("Forwarding Cancelled !", show_alert=True)
           
@@ -622,7 +741,7 @@ async def status_msg(bot, msg):
     _, status, est_time, percentage, frwd_id = msg.data.split("#")
     sts = STS(frwd_id)
     if not sts.verify():
-       fetched, forwarded, remaining = 0
+       fetched, forwarded, remaining = 0, 0, 0
     else:
        fetched, forwarded = sts.get('fetched'), sts.get('total_files')
        remaining = fetched - forwarded 
