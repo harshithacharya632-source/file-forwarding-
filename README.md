@@ -107,7 +107,7 @@ Lines with an empty duration or language are removed automatically.
 
 ## After a restart
 
-- **Forward:** the position is saved after every file. After a restart the forward continues from there and keeps updating the same status message. It stops only when you press Cancel or when it finishes. The file being sent at the moment of the restart can be sent a second time.
+- **Forward:** the position is saved after every file. After a restart the forward continues from there and keeps updating the same status message. It stops only when you press Cancel or when it finishes. If something goes wrong (for example the network is down) it waits and tries again by itself. This also works after a restart on a new server (Koyeb, Heroku) where the bot has no saved session. The file being sent at the moment of the restart can be sent a second time.
 - **Auto forward:** the last copied message is saved, so it also continues after a restart and catches up with posts made while the bot was off.
 
 ## Environment variables
