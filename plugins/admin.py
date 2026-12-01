@@ -1,5 +1,3 @@
-
-
 import os, sys, asyncio, time
 from config import *
 from database import *
@@ -22,7 +20,7 @@ async def ping(_, message):
 
 
 
-@Client.on_message(filters.command(["stats", "status", "s"]) & filters.user(Config.OWNER_ID))
+@Client.on_message(filters.command(["stats", "s"]) & filters.user(Config.OWNER_ID))
 async def get_stats(bot, message):
     users_count, bots_count = await db.total_users_bots_count()
     total_channels = await db.total_channels()
@@ -42,6 +40,3 @@ async def donate(client, message):
         			[InlineKeyboardButton("🦋 Admin",url = "https://t.me/Goflix_AdminBot"), 
         			InlineKeyboardButton("✖️ Close",callback_data = "close_btn") ]])
 	await message.reply_text(text = text,reply_markup = keybord)
-
-
-
