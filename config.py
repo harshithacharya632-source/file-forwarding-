@@ -21,3 +21,11 @@ class temp(object):
     SHUTTING_DOWN = False   # True while the bot is restarting -> running forwards keep their saved progress
     
 
+
+
+
+
+
+# MrSyD
+# Telegram Channel @Bot_Cracker
+# Developer @syd_xyz
