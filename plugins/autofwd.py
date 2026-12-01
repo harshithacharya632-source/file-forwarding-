@@ -12,7 +12,7 @@ from pyrogram.types import (InlineKeyboardButton, InlineKeyboardMarkup, Callback
 from database import db
 from config import Config
 from .test import CLIENT, parse_buttons
-from .regix import custom_caption, media
+from .regix import custom_caption, media, blocked_quality
 from .public import SYD_CHANNELS
 
 logger = logging.getLogger(__name__)
@@ -109,7 +109,7 @@ async def process_job(bot, job):
     disabled = await db.get_filters(user_id)
     button = parse_buttons(configs['button'] if configs['button'] else '')
     for m in msgs:
-        if not m.service and not is_filtered(m, disabled):
+        if not m.service and not is_filtered(m, disabled) and not blocked_quality(m, configs):
             try:
                 await send_one(client, job, m, configs['caption'], configs['forward_tag'], configs['protect'], button)
             except Exception as e:
@@ -124,7 +124,7 @@ async def process_job(bot, job):
                     pass
         await db.auto.update_one({'_id': job['_id']}, {'$set': {'last_id': m.id}})
         job['last_id'] = m.id
-        await asyncio.sleep(1)
+        await asyncio.sleep(int(configs.get('delay') or 0) or 1)
 
 
 async def auto_forward_loop(bot):
@@ -135,6 +135,8 @@ async def auto_forward_loop(bot):
             jobs = [j async for j in db.auto.find({})]
             for job in jobs:
                 try:
+                    if Config.NEED_APPROVAL and (await db.get_access(job['user_id'])) is False:
+                        continue   # the owner took this user's access away
                     await process_job(bot, job)
                 except FloodWait as e:
                     await asyncio.sleep(e.value + 1)
