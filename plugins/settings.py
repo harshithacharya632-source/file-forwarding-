@@ -289,7 +289,7 @@ async def settings_query(bot, query):
       
   elif type=="filters":
      await query.message.edit_text(
-        "<b><u>Custom Filters</u></b>\n\nConfigure The Type Of Messages Which You Want Forward",
+        "<b><u>Custom Filters</u></b>\n\nConfigure The Type Of Messages Which You Want Forward\n\n🎬 HDTC / 📀 PreDVD : ✅ = forward those files, ❌ = skip them",
         reply_markup=await filters_buttons(user_id))
   
   elif type=="nextfilters":
@@ -308,6 +308,13 @@ async def settings_query(bot, query):
      await query.edit_message_reply_markup(
         reply_markup=await filters_buttons(user_id))
    
+  elif type == "delay" or type.startswith("setdelay"):
+    if type.startswith("setdelay"):
+       await update_configs(user_id, 'delay', int(type.split('-')[1]))
+    await query.message.edit_text(
+       delay_text((await get_configs(user_id)).get('delay')),
+       reply_markup=delay_buttons())
+
   elif type.startswith("file_size"):
     settings = await get_configs(user_id)
     size = settings.get('file_size', 0)
@@ -428,6 +435,21 @@ def main_buttons():
        ]]
   return InlineKeyboardMarkup(buttons)
 
+def delay_text(delay):
+   now = f"{delay} seconds" if delay else "Auto (1 second for a bot, 10 seconds for a userbot)"
+   return ("<b><u>Dᴇʟᴀʏ</u></b>\n\nTime the bot waits between two files.\n"
+           "A longer delay helps if Telegram makes the bot wait (flood wait). It is used by /forward and /autoforward.\n\n"
+           f"Now : <b>{now}</b>")
+
+def delay_buttons():
+   def b(label, value):
+      return InlineKeyboardButton(label, callback_data=f'settings#setdelay-{value}')
+   return InlineKeyboardMarkup([
+      [b('Auto', 0), b('2 s', 2), b('3 s', 3)],
+      [b('5 s', 5), b('10 s', 10), b('15 s', 15)],
+      [b('20 s', 20), b('30 s', 30), b('60 s', 60)],
+      [InlineKeyboardButton('⇇ Bᴀᴄᴋ', callback_data='settings#main')]])
+
 def size_limit(limit):
    if str(limit) == "None":
       return None, ""
@@ -540,6 +562,16 @@ async def filters_buttons(user_id):
        InlineKeyboardButton('✅' if filters['sticker'] else '❌',
                     callback_data=f'settings#updatefilter-sticker-{filters["sticker"]}')
        ],[
+       InlineKeyboardButton('🎬 HDTC Fɪʟᴇꜱ',
+                    callback_data=f'settings_#updatefilter-hdtc-{filter.get("hdtc", True)}'),
+       InlineKeyboardButton('✅' if filter.get('hdtc', True) else '❌',
+                    callback_data=f'settings#updatefilter-hdtc-{filter.get("hdtc", True)}')
+       ],[
+       InlineKeyboardButton('📀 PʀᴇDVD Fɪʟᴇꜱ',
+                    callback_data=f'settings_#updatefilter-predvd-{filter.get("predvd", True)}'),
+       InlineKeyboardButton('✅' if filter.get('predvd', True) else '❌',
+                    callback_data=f'settings#updatefilter-predvd-{filter.get("predvd", True)}')
+       ],[
        InlineKeyboardButton('▶️ Sᴋɪᴩ Dᴜᴩʟɪᴄᴀᴛᴇ',
                     callback_data=f'settings_#updatefilter-duplicate-{filter["duplicate"]}'),
        InlineKeyboardButton('✅' if filter['duplicate'] else '❌',
@@ -566,6 +598,9 @@ async def next_filters_buttons(user_id):
        ],[
        InlineKeyboardButton('🛑 Sɪᴢᴇ Lɪᴍɪᴛ',
                     callback_data='settings#file_size')
+       ],[
+       InlineKeyboardButton('⏱ Dᴇʟᴀʏ',
+                    callback_data='settings#delay')
        ],[
        InlineKeyboardButton('💾 Exᴛᴇɴꜱɪᴏɴ',
                     callback_data='settings#get_extension')
