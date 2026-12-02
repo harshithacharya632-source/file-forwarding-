@@ -99,6 +99,14 @@ class Database:
              '$setOnInsert': {'name': name or '', 'ban_status': {'is_banned': False, 'ban_reason': ''}}},
             upsert=True)
 
+    # ---- how many files each user has forwarded (shown in /stats)
+    async def add_forwarded(self, id, count=1):
+        await self.col.update_one({'id': int(id)}, {'$inc': {'forwarded': int(count)}})
+
+    async def get_users_stats(self):
+        fields = {'id': 1, 'name': 1, 'username': 1, 'forwarded': 1, 'approved': 1, 'rejected': 1}
+        return [u async for u in self.col.find({}, fields)]
+
     async def get_pending(self):
         return [u async for u in self.col.find({'approved': False, 'rejected': {'$ne': True}})]
 
