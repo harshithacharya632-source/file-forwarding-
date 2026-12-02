@@ -7,6 +7,7 @@ from aiohttp import web
 from plugins import web_server
 from plugins.autofwd import auto_forward_loop
 from plugins.regix import resume_forwards
+from plugins.safety import start_watchdog
 from pyrogram import Client, __version__, idle
 from pyrogram.raw.all import layer 
 from pyrogram.enums import ParseMode
@@ -27,7 +28,7 @@ class Bot(Client):
             plugins={
                 "root": "plugins"
             },
-            workers=50,
+            workers=200,   # a worker is only a waiting task; more of them = less chance that busy prompts block the bot
             bot_token=Config.BOT_TOKEN
         )
         self.log = logging
@@ -50,6 +51,7 @@ class Bot(Client):
         await web.TCPSite(app, bind_address, PORT).start()
         asyncio.create_task(auto_forward_loop(self))
         asyncio.create_task(resume_forwards(self))   # continue forwards that were running before the restart
+        start_watchdog(self)                         # restarts the bot by itself if it freezes
         
         await idle()
         temp.SHUTTING_DOWN = True
