@@ -1,9 +1,9 @@
-import os, sys, asyncio, time
+import os, sys, asyncio, time, html, io
 from config import *
 from database import *
 from .utils import get_readable_time
 from translation import *
-from pyrogram import filters, Client
+from pyrogram import filters, Client, enums
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup 
 
 botStartTime = time.time()
@@ -20,6 +20,40 @@ async def ping(_, message):
 
 
 
+async def send_users_stats(message):
+    """Every user: id, how many files he forwarded, name."""
+    users = [u for u in await db.get_users_stats() if u.get('id')]
+    if not users:
+        return await message.reply_text("No users yet.")
+    rows = sorted(((int(u.get('forwarded') or 0), u['id'], u) for u in users), key=lambda r: (-r[0], r[1]))
+    total = sum(r[0] for r in rows)
+    lines = []
+    for n, uid, u in rows:
+        mark = '✅' if u.get('approved', True) else ('❌' if u.get('rejected') else '⏳')
+        name = (u.get('name') or '-').replace('\n', ' ')[:16]
+        lines.append(f"{mark} {uid:<11} {n:>7}  {name}")
+    head = (f"<b>👥 Users : {len(rows)}     📁 Files forwarded : {total}</b>\n"
+            f"✅ approved   ⏳ waiting   ❌ no access\n"
+            f"<i>Counting started with this version.</i>\n\n")
+    chunks, cur, size = [], [], 0
+    for line in lines:
+        if size + len(line) > 3300:
+            chunks.append(cur)
+            cur, size = [], 0
+        cur.append(line)
+        size += len(line) + 1
+    chunks.append(cur)
+    if len(chunks) > 6:                      # too long for messages -> one text file
+        text = "\n".join(["  ID           Files  Name"] + lines)
+        bio = io.BytesIO(text.encode())
+        bio.name = "users_stats.txt"
+        return await message.reply_document(bio, caption=head, parse_mode=enums.ParseMode.HTML)
+    for i, chunk in enumerate(chunks):
+        body = "\n".join(html.escape(l) for l in chunk)
+        title = "   ID           Files  Name\n" if i == 0 else ""
+        await message.reply_text((head if i == 0 else "") + f"<pre>{title}{body}</pre>", parse_mode=enums.ParseMode.HTML)
+
+
 @Client.on_message(filters.command(["stats", "s"]) & filters.user(Config.OWNER_ID))
 async def get_stats(bot, message):
     users_count, bots_count = await db.total_users_bots_count()
@@ -30,6 +64,7 @@ async def get_stats(bot, message):
     end_t = time.time()
     time_taken_s = (end_t - start_t) * 1000
     await st.edit(text=f"**--Bot Status--** \n\n**⌚ Bot Uptime :** `{uptime}` \n**🐌 Current Ping :** `{time_taken_s:.3f} ms` \n**👭 Total Users :** `{users_count}` \n\n**🤖 Total Bots :** `{bots_count}` \n**✅ Forwarding :** `{temp.forwardings}` \n**🔥 Total Channel :** `{total_channels}` \n**🚫 Banned Users :** `{temp.BANNED_USERS}`")
+    await send_users_stats(message)
 
 
 
