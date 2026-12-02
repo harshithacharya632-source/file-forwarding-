@@ -86,6 +86,7 @@ async def send_one(client, job, m, caption, forward_tag, protect, button, pacer=
                                               reply_markup=button, protect_content=protect)
             return
         except FloodWait as e:
+            logger.info(f"[auto {job['user_id']}] Telegram FloodWait: must wait {e.value}s (after {getattr(pacer, 'count', '?')} files in this round)")
             if pacer:
                 pacer.flood(e.value)
             await asyncio.sleep(e.value + 1)
@@ -117,6 +118,7 @@ async def process_job(bot, job):
     if not pacer:
         pacer = _pacers[user_id] = Pacer(user_id, base, watch=False)
     pacer.base = float(base)
+    sent_n = 0
     for m in msgs:
         if not m.service and not settings_filtered(m, configs, disabled) and not blocked_quality(m, configs):
             try:
@@ -133,9 +135,12 @@ async def process_job(bot, job):
                     pass
             else:
                 await count_forwarded(user_id, 1)
+                sent_n += 1
         await db.auto.update_one({'_id': job['_id']}, {'$set': {'last_id': m.id}})
         job['last_id'] = m.id
         await pacer.wait()
+    if sent_n:
+        logger.info(f"[auto {user_id}] sent {sent_n} new file(s) {job['from_chat']} -> {job['to_chat']} (last message {job['last_id']})")
 
 
 async def auto_forward_loop(bot):
