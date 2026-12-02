@@ -123,6 +123,7 @@ async def run_forward(user, frwd_id, m, resumed=False):
           await save_progress(user, m, sts)
           await edit(m, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', 10, sts)
           print(f"Starting Forwarding Process... From :{sts.get('FROM')} To: {sts.get('TO')} Totel: {sts.get('limit')} Stats : {sts.get('skip')})")
+          logger.info(f"[forward {user}] {'resumed' if resumed else 'started'} at message {sts.get('fetched')} of {sts.get('limit')}, delay {sleep}s, break {BREAK_SECONDS}s after every {FILES_BEFORE_BREAK} files")
           async for message in client.iter_messages(
             client,
             chat_id=sts.get('FROM'), 
@@ -144,6 +145,7 @@ async def run_forward(user, frwd_id, m, resumed=False):
                    sleep = pick_delay(cfg, _bot['is_bot'])
                    pacer.base = float(sleep)
                    disabled = await db.get_filters(user)
+                   log_progress(user, sts, sleep)
                    await edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', 10, sts)
                 pling += 1
                 sts.add('fetched')
@@ -187,6 +189,7 @@ async def run_forward(user, frwd_id, m, resumed=False):
             await stop(client, user, keep_job=True)
             return f'<b>Error :</b>\n<code>{e}</code>'   # tried again by run_with_retry
         temp.IS_FRWD_CHAT.remove(sts.TO)
+        logger.info(f"[forward {user}] completed: sent {sts.get('total_files')}, filtered {sts.get('filtered')}, failed/deleted {sts.get('deleted')}")
         await send(client, user, "Fᴏʀᴡᴀʀᴅɪɴɢ Cᴏᴍᴩʟᴇᴛᴇᴅ 😇")
         await edit(m, 'Completed', "completed", sts) 
         await stop(client, user)
@@ -213,6 +216,7 @@ async def copy(bot, msg, m, sts):
      return True
    except FloodWait as e:
      pacer = getattr(sts, 'pacer', None)
+     logger.info(f"[forward {_uid(sts)}] Telegram FloodWait: must wait {e.value}s (after {getattr(pacer, 'count', '?')} files in this round, the bot's own break is after {FILES_BEFORE_BREAK})")
      if pacer:
         pacer.flood(e.value)       # new round of files starts after the wait
      temp.BEAT[_uid(sts)] = time.time() + e.value + 60     # waiting for Telegram is not a stall
@@ -235,6 +239,7 @@ async def forward(bot, msg, m, sts, protect):
            protect_content=protect,
            message_ids=msg)
    except FloodWait as e:
+     logger.info(f"[forward {_uid(sts)}] Telegram FloodWait: must wait {e.value}s (forward-tag mode)")
      temp.BEAT[_uid(sts)] = time.time() + e.value + 60     # waiting for Telegram is not a stall
      await edit(m, 'Progressing', e.value, sts)
      await asyncio.sleep(e.value)
@@ -453,6 +458,7 @@ class Pacer:
          self.rest = max(BREAK_SECONDS, self.rest - 5)
          self.calm = 0
          self._save()
+      logger.info(f"[pace {self.user}] planned break {int(self.rest)}s after {FILES_BEFORE_BREAK} files")
       if on_break:
          try: await on_break(int(self.rest))
          except Exception: pass
@@ -489,6 +495,7 @@ def settings_filtered(msg, cfg, disabled):
 
 async def is_cancelled(client, user, msg, sts):
    if temp.CANCEL.get(user)==True:
+      logger.info(f"[forward {user}] cancelled by the user at message {sts.get('fetched')}, sent {sts.get('total_files')}")
       temp.IS_FRWD_CHAT.remove(sts.TO)
       await edit(msg, "Cancelled", "completed", sts)
       await send(client, user, "❌ Forwarding Process Cancelled")
@@ -618,6 +625,17 @@ class BotApiMessage:
 
 CANCEL_MARKUP = InlineKeyboardMarkup([[InlineKeyboardButton('✖️ Cᴀɴᴄᴇʟ ✖️', 'terminate_frwd')]])
 
+
+_LAST_LOG = {}
+
+def log_progress(user, sts, delay):
+   """One line in the log about the running forward (at most one per minute)."""
+   if time.time() - _LAST_LOG.get(user, 0) < 60:
+      return
+   _LAST_LOG[user] = time.time()
+   total = float(sts.get('total') or 1)
+   logger.info(f"[forward {user}] {min(float(sts.get('fetched')) * 100 / total, 100):.1f}% | message {sts.get('fetched')} of {sts.get('limit')} | "
+               f"sent {sts.get('total_files')} | filtered {sts.get('filtered')} | failed/deleted {sts.get('deleted')} | delay {delay}s")
 
 STALL_SECONDS = 300   # a forward that shows no sign of life for this long is stopped and started again from its saved position
 
