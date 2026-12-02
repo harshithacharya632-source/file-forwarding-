@@ -40,7 +40,7 @@ Owner only (the ids in `OWNER_ID`):
 
 | Command | What it does |
 |---|---|
-| `/stats` | Bot status and number of users |
+| `/stats` | Bot status, then every user with his id, how many files he forwarded, and his status (✅ approved, ⏳ waiting, ❌ no access) |
 | `/broadcast` | Send a message to all users (reply to a message) |
 | `/restart` | Restart the bot |
 | `/resetall` | Reset the settings of all users |
@@ -88,6 +88,22 @@ The type is taken from the file name and the caption (for example `HDTC`, `HD-TC
 ## Delay
 
 `/settings` > Extra Settings > Delay sets the time between two files: Auto (1 second for a bot, 10 seconds for a userbot), or 2, 3, 5, 10, 15, 20, 30 or 60 seconds. A longer delay helps when Telegram makes the bot wait (flood wait). A change applies to a running forward within a few files.
+
+## Speed and breaks
+
+The bot waits the delay between two files, and after every 30 files it takes a 30 second break, so Telegram does not make it wait (flood wait). To change this, edit `FILES_BEFORE_BREAK` and `BREAK_SECONDS` at the top of the speed section in `plugins/regix.py`.
+
+## Files forwarded per user
+
+Every file a user forwards (`/forward` or `/autoforward`) is counted. The owner sees the numbers in `/stats`. Counting starts with this version, older forwards are not counted. Files that could not be sent are not counted.
+
+## If the bot freezes
+
+- A `/forward` runs in the background, so it does not use up one of the bot's workers.
+- Every question the bot asks (for example "send the source channel") waits 15 minutes for the answer. After that the question is closed and the user is told to send the command again.
+- A forward that makes no progress for 5 minutes (the network is stuck) is stopped and started again from its saved position. Waiting for Telegram (flood wait) and Pause are not counted as stuck.
+- An auto forward job that hangs for 15 minutes is stopped, so it cannot block the other users.
+- A watchdog checks the bot every 3 minutes. If Telegram does not answer three times in a row, or messages pile up and nobody answers them, or the whole bot is blocked, the bot restarts itself and the owner gets a message. Running forwards continue by themselves after that restart. Set `WATCHDOG=False` to turn the watchdog off.
 
 ## Approval of new users
 
@@ -156,6 +172,7 @@ Lines with an empty duration or language are removed automatically.
 | `OWNER_ID` | yes | Owner Telegram ids, separated by spaces |
 | `BOT_SESSION` | no | Session name (default `forward-bot`) |
 | `PORT` | no | Web server port (default `8080`) |
+| `WATCHDOG` | no | `True` (default): the bot restarts itself if it freezes. `False`: off |
 | `NEED_APPROVAL` | no | `True` (default): the owner must approve new users. `False`: everybody can use the bot |
 | `START_PIC` | no | Image link(s) for the start message, separated by spaces |
 
