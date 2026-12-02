@@ -12,7 +12,7 @@ from pyrogram.types import (InlineKeyboardButton, InlineKeyboardMarkup, Callback
 from database import db
 from config import Config
 from .test import CLIENT, parse_buttons
-from .regix import custom_caption, media, blocked_quality, settings_filtered, Pacer
+from .regix import custom_caption, media, blocked_quality, settings_filtered, Pacer, count_forwarded
 from .public import SYD_CHANNELS
 
 logger = logging.getLogger(__name__)
@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 POLL_SECONDS = 30   # how often every source channel is checked
 PROBE = 25          # how many message ids ahead are checked each time
 MAX_FAILS = 5       # give up on one message after this many failed tries
+JOB_TIMEOUT = 900   # one job that hangs longer than this (seconds) is stopped, so it cannot freeze all auto forwards
 
 _cl = CLIENT()
 _clients = {}
@@ -130,6 +131,8 @@ async def process_job(bot, job):
                     await bot.send_message(user_id, f"⚠️ Auto-forward skipped message <code>{m.id}</code> after {MAX_FAILS} failed tries.\n<code>{e}</code>")
                 except Exception:
                     pass
+            else:
+                await count_forwarded(user_id, 1)
         await db.auto.update_one({'_id': job['_id']}, {'$set': {'last_id': m.id}})
         job['last_id'] = m.id
         await pacer.wait()
@@ -145,7 +148,9 @@ async def auto_forward_loop(bot):
                 try:
                     if Config.NEED_APPROVAL and (await db.get_access(job['user_id'])) is False:
                         continue   # the owner took this user's access away
-                    await process_job(bot, job)
+                    await asyncio.wait_for(process_job(bot, job), JOB_TIMEOUT)
+                except asyncio.TimeoutError:
+                    logger.error(f"Auto-forward job hung for {JOB_TIMEOUT} s and was stopped: {job.get('from_chat')} -> {job.get('to_chat')}")
                 except FloodWait as e:
                     await asyncio.sleep(e.value + 1)
                 except Exception as e:
