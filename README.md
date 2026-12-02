@@ -93,6 +93,19 @@ The type is taken from the file name and the caption (for example `HDTC`, `HD-TC
 
 The bot waits the delay between two files, and after every 30 files it takes a 30 second break, so Telegram does not make it wait (flood wait). To change this, edit `FILES_BEFORE_BREAK` and `BREAK_SECONDS` at the top of the speed section in `plugins/regix.py`.
 
+If the bot stops after about 20 files instead of 30, Telegram is stopping it before its own break (Telegram allows only about 20 messages per minute into the same chat). The log shows it: a line `Telegram FloodWait: must wait 37s (after 20 files in this round ...)` means Telegram did it, a line `planned break 30s after 30 files` means the bot did it. To stay under Telegram's limit, set `/settings` > Extra Settings > Delay to 3 s.
+
+## What the log shows
+
+The log (for example the Koyeb log) has these lines, so you can see what the bot is doing:
+
+- `[forward ...] started at message ...` or `resumed at message ...` when a forward starts
+- `[forward ...] 12.3% | message ... | sent ...` once a minute while a forward runs
+- `Telegram FloodWait: must wait ...` when Telegram makes the bot wait
+- `planned break ...` when the bot takes its own break
+- `completed ...` or `cancelled by the user ...` when a forward ends
+- `[auto ...] sent ... new file(s)` for auto forward
+
 ## Files forwarded per user
 
 Every file a user forwards (`/forward` or `/autoforward`) is counted. The owner sees the numbers in `/stats`. Counting starts with this version, older forwards are not counted. Files that could not be sent are not counted.
