@@ -42,8 +42,28 @@ async def pub_(bot, message):
     i = sts.get(full=True)
     if i.TO in temp.IS_FRWD_CHAT:
       return await message.answer("In Target Chat A Task Is Progressing. Please Wait Until Task Complete", show_alert=True)
+    prev = _BY_USER.get(user)
+    if prev and not prev.done():      # the previous forward of this user is still starting / running
+      return await message.answer("Pʟᴇᴀꜱᴇ Wᴀɪᴛ Uɴᴛɪʟ Pʀᴇᴠɪᴏᴜꜱ Tᴀꜱᴋ Cᴏᴍᴩʟᴇᴛᴇ !", show_alert=True)
     m = await msg_edit(message.message, "Verifying Your Data's, Please Wait.")
-    await run_with_retry(user, frwd_id, m)
+    start_task(user, run_with_retry(user, frwd_id, m))   # runs in the background: a forward that lasts hours must not hold one of the bot's workers
+
+
+_TASKS = set()
+_BY_USER = {}   # user id -> the background task of his forward
+
+def start_task(user, coro):
+    """Run a long job in the background. If it ends with an unexpected error the user is not left locked."""
+    task = asyncio.create_task(coro)
+    _TASKS.add(task)
+    _BY_USER[user] = task
+    def done(t):
+        _TASKS.discard(t)
+        if not t.cancelled() and t.exception():
+            logger.error(f"Forward of user {user} ended with an error: {t.exception()!r}")
+            temp.lock[user] = False
+    task.add_done_callback(done)
+    return task
 
 
 async def run_forward(user, frwd_id, m, resumed=False):
@@ -58,6 +78,7 @@ async def run_forward(user, frwd_id, m, resumed=False):
       return await msg_edit(m, "You Didn't Added Any Bot. Please Add A Bot Using /settings !", wait=True)
     try:
       client = await start_clone_bot(CLIENT.client(_bot))
+      temp.CLIENTS[user] = client
     except Exception as e:  
       if resumed:
          return f"<b>Error :</b>\n<code>{e}</code>"   # tried again by run_with_retry
@@ -108,6 +129,7 @@ async def run_forward(user, frwd_id, m, resumed=False):
             limit=int(sts.get('limit')), 
             offset=int(sts.get('fetched') or 0)   # = skip at the start, = saved position after a restart
             ):
+                temp.BEAT[user] = time.time()        # sign of life for the stall guard
                 if await is_cancelled(client, user, m, sts):
                    return
                 await wait_if_paused(user, m, sts)
@@ -145,14 +167,17 @@ async def run_forward(user, frwd_id, m, resumed=False):
                         or completed <= 100): 
                       await forward(client, MSG, m, sts, protect)
                       sts.add('total_files', notcompleted)
+                      await count_forwarded(user, notcompleted)
                       await save_progress(user, m, sts)
                       await asyncio.sleep(max(10, sleep))
                       MSG = []
                 else:
                    new_caption = custom_caption(message, caption)
                    details = {"msg_id": message.id, "media": media(message), "caption": new_caption, 'button': button, "protect": protect}
-                   await copy(client, details, m, sts)
-                   sts.add('total_files')
+                   if await copy(client, details, m, sts):      # False = the file could not be sent (counted as Deleted)
+                      sts.add('total_files')
+                      await count_forwarded(user, 1)
+                   temp.BEAT[user] = time.time()
                    await pacer.wait(lambda secs: edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', secs, sts))
         except Exception as e:
             if temp.SHUTTING_DOWN:
@@ -185,19 +210,22 @@ async def copy(bot, msg, m, sts):
               parse_mode=enums.ParseMode.HTML,
               reply_markup=msg.get('button'),
               protect_content=msg.get("protect"))
+     return True
    except FloodWait as e:
      pacer = getattr(sts, 'pacer', None)
      if pacer:
         pacer.flood(e.value)       # new round of files starts after the wait
+     temp.BEAT[_uid(sts)] = time.time() + e.value + 60     # waiting for Telegram is not a stall
      await edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', e.value, sts)
      await asyncio.sleep(e.value + 1)
      await edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', 10, sts)
-     await copy(bot, msg, m, sts)
+     return await copy(bot, msg, m, sts)
    except Exception as e:
      if temp.SHUTTING_DOWN:
         raise   # bot is restarting: don't count this message as lost, it is redone after the restart
      print(e)
      sts.add('deleted')
+     return False
         
 async def forward(bot, msg, m, sts, protect):
    try:                             
@@ -207,6 +235,7 @@ async def forward(bot, msg, m, sts, protect):
            protect_content=protect,
            message_ids=msg)
    except FloodWait as e:
+     temp.BEAT[_uid(sts)] = time.time() + e.value + 60     # waiting for Telegram is not a stall
      await edit(m, 'Progressing', e.value, sts)
      await asyncio.sleep(e.value)
      await edit(m, 'Progressing', 10, sts)
@@ -293,6 +322,7 @@ async def wait_if_paused(user, m, sts):
    await save_progress(user, m, sts)
    await edit(m, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', pause_state(user), sts)
    while temp.PAUSE.get(user) and not temp.CANCEL.get(user) and not temp.SHUTTING_DOWN:
+      temp.BEAT[user] = time.time()
       await asyncio.sleep(2)
    if not temp.CANCEL.get(user) and not temp.SHUTTING_DOWN:
       await edit(m, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', 10, sts)
@@ -377,6 +407,8 @@ async def nap(user, seconds, watch=True):
       left = end - time.monotonic()
       if left <= 0 or (watch and (temp.CANCEL.get(user) or temp.SHUTTING_DOWN)):
          return
+      if watch:
+         temp.BEAT[user] = time.time()
       await asyncio.sleep(min(1, left))
 
 class Pacer:
@@ -470,6 +502,7 @@ async def stop(client, user, keep_job=False):
    except:
      pass 
    await db.rmve_frwd(user)
+   temp.CLIENTS.pop(user, None)
    if not keep_job:
       await db.del_fwd_job(user)  # finished / cancelled -> nothing to continue
       temp.PAUSE.pop(user, None)
@@ -586,12 +619,50 @@ class BotApiMessage:
 CANCEL_MARKUP = InlineKeyboardMarkup([[InlineKeyboardButton('✖️ Cᴀɴᴄᴇʟ ✖️', 'terminate_frwd')]])
 
 
+STALL_SECONDS = 300   # a forward that shows no sign of life for this long is stopped and started again from its saved position
+
+async def count_forwarded(user, count):
+   """Add to the number of files this user has forwarded (shown to the owner in /stats)."""
+   try:
+      await db.add_forwarded(user, count)
+   except Exception as e:
+      logger.error(f"Could not count forwarded files: {e}")
+
+async def run_guarded(user, frwd_id, m, resumed=False):
+   """run_forward + a stall guard: if the forward hangs (network stuck, nothing happens) it is cancelled
+   and handed back to run_with_retry, which starts it again from the saved position."""
+   temp.BEAT[user] = time.time()
+   task = asyncio.create_task(run_forward(user, frwd_id, m, resumed=resumed))
+   try:
+      while True:
+         done, _ = await asyncio.wait({task}, timeout=min(30, STALL_SECONDS))
+         if done:
+            return task.result()
+         idle = time.time() - temp.BEAT.get(user, time.time())
+         if idle > STALL_SECONDS and not temp.PAUSE.get(user) and not temp.SHUTTING_DOWN:
+            logger.error(f"Forward of user {user} made no progress for {int(idle)} s - starting it again")
+            task.cancel()
+            await asyncio.wait({task}, timeout=15)
+            to = STS(frwd_id).get('TO') if STS(frwd_id).verify() else None
+            try:
+               await asyncio.wait_for(stop(temp.CLIENTS.get(user), user, keep_job=True), 30)
+            except Exception:
+               pass
+            temp.lock[user] = False
+            if to in temp.IS_FRWD_CHAT:
+               temp.IS_FRWD_CHAT.remove(to)
+            return f"⚠️ The forward was stuck for {int(idle // 60)} minutes (no answer from Telegram)."
+   except asyncio.CancelledError:
+      task.cancel()
+      raise
+
+
 async def run_with_retry(user, frwd_id, m, resumed=False):
    """Runs the forward. If something goes wrong the forward is NOT dropped: it is tried again
    after a short wait (the Cancel button stops it for good)."""
    delay = 30
    for attempt in range(12):
-      res = await run_forward(user, frwd_id, m, resumed=resumed)
+      res = await run_guarded(user, frwd_id, m, resumed=resumed)
       if not isinstance(res, str):
          return
       if temp.SHUTTING_DOWN or temp.CANCEL.get(user) or not await db.get_fwd_job(user):
