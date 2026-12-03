@@ -106,7 +106,8 @@ class CLIENT:
      try:
        _client = await start_clone_bot(self.client(bot_token, False), True)
      except Exception as e:
-       await msg.reply_text(f"Bot Error :</b> `{e}` /nFᴏʀᴡᴀʀᴅ ɪᴛ ᴛᴏ @Syd_Xyz Iꜰ ʏᴏᴜ ɴᴇᴇᴅ HELP !")
+       logger.error(f"Could not add the bot token of user {msg.from_user.id}: {e!r}")
+       return await msg.reply_text(f"Bot Error :</b> `{e}` /nFᴏʀᴡᴀʀᴅ ɪᴛ ᴛᴏ @Syd_Xyz Iꜰ ʏᴏᴜ ɴᴇᴇᴅ HELP !")
      _bot = _client.me
      details = {
        'id': _bot.id,
@@ -133,7 +134,8 @@ class CLIENT:
      try:
        client = await start_clone_bot(self.client(msg.text, True), True)
      except Exception as e:
-       await msg.reply_text(f"<b>User Bot Error :</b> `{e}` /nFᴏʀᴡᴀʀᴅ ɪᴛ ᴛᴏ @Syd_Xyz Iꜰ ʏᴏᴜ ɴᴇᴇᴅ HELP !")
+       logger.error(f"Could not add the userbot of user {msg.from_user.id}: {e!r}")
+       return await msg.reply_text(f"<b>User Bot Error :</b> `{e}` /nFᴏʀᴡᴀʀᴅ ɪᴛ ᴛᴏ @Syd_Xyz Iꜰ ʏᴏᴜ ɴᴇᴇᴅ HELP !")
      user = client.me
      details = {
        'id': user.id,
@@ -179,6 +181,7 @@ async def resetall(bot, message):
          await db.update_configs(user_id, default)
          success += 1
       except Exception as e:
+         logger.error(f"Could not reset the settings of user {user_id}: {e!r}")
          ERRORS.append(e)
          failed += 1
   if ERRORS:
