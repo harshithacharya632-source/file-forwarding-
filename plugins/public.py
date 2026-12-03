@@ -1,3 +1,4 @@
+import logging
 import re
 import asyncio 
 from .utils import STS
@@ -23,6 +24,8 @@ SYD_CHANNELS = ["trendi_Backup"]  # users must join these channels (usernames wi
 #    return False
 #===================Run Function===================#
 
+logger = logging.getLogger(__name__)
+
 @Client.on_message(filters.private & filters.command(["fwd", "forward"]))
 async def run(bot, message):
     buttons = []
@@ -47,7 +50,7 @@ async def run(bot, message):
         buttons = [
             [
                 InlineKeyboardButton(
-                    text=f"✧ Jᴏɪɴ {channel.capitalize().replace("_", " ")}✧", url=f"https://t.me/{channel}"
+                    text=f"✧ Jᴏɪɴ {channel.capitalize().replace('_', ' ')}✧", url=f"https://t.me/{channel}"
                 )
             ]
         for channel in not_joined_channels
@@ -108,6 +111,7 @@ async def run(bot, message):
     except (UsernameInvalid, UsernameNotModified):
         return await message.reply('Invalid Link Specified.')
     except Exception as e:
+        logger.error(f"[forward {message.from_user.id}] could not read the source chat: {e!r}")
         return await message.reply(f'Errors - {e}')
     skipno = await bot.ask(message.chat.id, Translation.SKIP_MSG)
     if skipno.text.startswith('/'):
@@ -152,7 +156,7 @@ async def check_subscription(client, callback_query: CallbackQuery):
         buttons = [
             [
                 InlineKeyboardButton(
-                    text=f"✧ Jᴏɪɴ {channel.capitalize().replace("_", " ")} ✧",
+                    text=f"✧ Jᴏɪɴ {channel.capitalize().replace('_', ' ')} ✧",
                     url=f"https://t.me/{channel}",
                 )
             ]
