@@ -80,13 +80,15 @@ async def run_forward(user, frwd_id, m, resumed=False):
       client = await start_clone_bot(CLIENT.client(_bot))
       temp.CLIENTS[user] = client
     except Exception as e:  
+      logger.error(f"[forward {user}] could not start the bot/userbot: {e!r}")
       if resumed:
          return f"<b>Error :</b>\n<code>{e}</code>"   # tried again by run_with_retry
       return await m.edit(e)
     await msg_edit(m, "Processing...")
     try: 
        await client.get_messages(sts.get("FROM"), sts.get("limit"))
-    except:
+    except Exception as e:
+       logger.error(f"[forward {user}] cannot read the source chat {sts.get('FROM')}: {e!r}")
        text = f"Source Chat May Be A Private Channel / Group. Use Userbot (User Must Be Member Over There) Or  If Make Your [Bot](t.me/{_bot['username']}) An Admin Over There"
        if resumed:
           await stop(client, user, keep_job=True)
@@ -96,7 +98,8 @@ async def run_forward(user, frwd_id, m, resumed=False):
     try:
        k = await client.send_message(i.TO, "Tᴇꜱᴛɪɴɢ......")
        await k.delete()
-    except:
+    except Exception as e:
+       logger.error(f"[forward {user}] cannot post in the target chat {i.TO}: {e!r}")
        text = f"Please Make Your [UserBot / Bot](t.me/{_bot['username']}) Admin In Target Channel With Full Permissions"
        if resumed:
           await stop(client, user, keep_job=True)
@@ -184,6 +187,7 @@ async def run_forward(user, frwd_id, m, resumed=False):
         except Exception as e:
             if temp.SHUTTING_DOWN:
                return   # bot is restarting: the saved progress continues after the restart
+            logger.error(f"[forward {user}] error at message {sts.get('fetched')}: {e!r}", exc_info=True)
             if sts.TO in temp.IS_FRWD_CHAT:
                temp.IS_FRWD_CHAT.remove(sts.TO)
             await stop(client, user, keep_job=True)
@@ -227,7 +231,7 @@ async def copy(bot, msg, m, sts):
    except Exception as e:
      if temp.SHUTTING_DOWN:
         raise   # bot is restarting: don't count this message as lost, it is redone after the restart
-     print(e)
+     logger.error(f"[forward {_uid(sts)}] could not send message {msg.get('msg_id')} to {sts.get('TO')}: {type(e).__name__}: {e}")
      sts.add('deleted')
      return False
         
@@ -506,8 +510,8 @@ async def is_cancelled(client, user, msg, sts):
 async def stop(client, user, keep_job=False):
    try:
      await client.stop()
-   except:
-     pass 
+   except Exception as e:
+     logger.debug(f"[forward {user}] could not stop the client: {e!r}")
    await db.rmve_frwd(user)
    temp.CLIENTS.pop(user, None)
    if not keep_job:
@@ -627,6 +631,7 @@ CANCEL_MARKUP = InlineKeyboardMarkup([[InlineKeyboardButton('✖️ Cᴀɴᴄᴇ
 
 
 _LAST_LOG = {}
+_CAPTION_WARNED = set()
 
 def log_progress(user, sts, delay):
    """One line in the log about the running forward (at most one per minute)."""
@@ -868,8 +873,11 @@ def custom_caption(msg, caption):
       try:
         return tidy_caption(caption.format(filename=_html.escape(title), size=size, duration=duration,
                                            lang=lang, caption=cleaned_html), title)
-      except Exception:
-        pass
+      except Exception as e:
+        key = repr(e)
+        if key not in _CAPTION_WARNED:
+           _CAPTION_WARNED.add(key)
+           logger.warning(f"The saved custom caption cannot be used ({e!r}), the default caption is used instead. Check it in /settings.")
     lines = []
     if title:
       lines += [_html.escape(title), '']
