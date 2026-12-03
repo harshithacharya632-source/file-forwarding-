@@ -1,8 +1,3 @@
-# MrSyD
-# Telegram Channel @Bot_Cracker
-# Developer @syd_xyz
-
-
 
 
 import asyncio 
@@ -61,6 +56,7 @@ async def broadcast_messages(user_id, message, log):
         log.info(f"{user_id} -Blocked the bot.")
         return False, "Blocked"
     except Exception as e:
+        log.error(f"Broadcast to {user_id} failed: {e!r}")
         return False, "Error"
 
     
@@ -68,6 +64,3 @@ async def broadcast_messages(user_id, message, log):
 
 
 
-# MrSyD
-# Telegram Channel @Bot_Cracker
-# Developer @syd_xyz
