@@ -7,7 +7,7 @@ from aiohttp import web
 from plugins import web_server
 from plugins.autofwd import auto_forward_loop
 from plugins.regix import resume_forwards
-from plugins.safety import start_watchdog
+from plugins.safety import start_watchdog, install_error_logging, log_task_errors
 from pyrogram import Client, __version__, idle
 from pyrogram.raw.all import layer 
 from pyrogram.enums import ParseMode
@@ -49,8 +49,9 @@ class Bot(Client):
         await app.setup()
         bind_address = "0.0.0.0"
         await web.TCPSite(app, bind_address, PORT).start()
-        asyncio.create_task(auto_forward_loop(self))
-        asyncio.create_task(resume_forwards(self))   # continue forwards that were running before the restart
+        install_error_logging()                      # every unexpected error is written to the log
+        log_task_errors(asyncio.create_task(auto_forward_loop(self)), 'auto forward')
+        log_task_errors(asyncio.create_task(resume_forwards(self)), 'resume forwards')   # continue forwards that were running before the restart
         start_watchdog(self)                         # restarts the bot by itself if it freezes
         
         await idle()
@@ -65,7 +66,8 @@ class Bot(Client):
               await asyncio.sleep(e.value + 1)
               await self.send_message(chat_id, text)
               success += 1
-           except Exception:
+           except Exception as e:
+              logging.warning(f"Could not send the restart notice to {chat_id}: {e!r}")
               failed += 1 
     #    await self.send_message("venombotsupport", text)
         if (success + failed) != 0:
