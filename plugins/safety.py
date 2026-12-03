@@ -52,6 +52,31 @@ def _install_ask_timeout():
 _install_ask_timeout()
 
 
+# ------------------------------------------------------------------ 1b. every unexpected error goes to the log
+def install_error_logging():
+    """Errors that nobody caught (background tasks, threads) are written to the log at once,
+    so they show in the Koyeb log with their traceback."""
+    def loop_handler(loop, context):
+        exc = context.get('exception')
+        logger.error("Unhandled error in a background task: %s", context.get('message', ''), exc_info=exc)
+
+    def thread_handler(args):
+        logger.error("Unhandled error in thread %s", getattr(args.thread, 'name', '?'),
+                     exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+
+    asyncio.get_running_loop().set_exception_handler(loop_handler)
+    threading.excepthook = thread_handler
+
+
+def log_task_errors(task, name):
+    """Write an error of a long-living background task to the log as soon as it happens."""
+    def done(t):
+        if not t.cancelled() and t.exception():
+            logger.error("Background task '%s' stopped with an error: %r", name, t.exception(), exc_info=t.exception())
+    task.add_done_callback(done)
+    return task
+
+
 # ------------------------------------------------------------------ 2. watchdog
 def notify_owners(text):
     for owner in Config.OWNER_ID:
@@ -116,7 +141,7 @@ def start_watchdog(bot):
     if not Config.WATCHDOG:
         logger.info("Watchdog is off (WATCHDOG=False)")
         return
-    asyncio.create_task(_ticker())
-    asyncio.create_task(watchdog(bot))
+    log_task_errors(asyncio.create_task(_ticker()), 'watchdog ticker')
+    log_task_errors(asyncio.create_task(watchdog(bot)), 'watchdog')
     threading.Thread(target=_thread_watchdog, name="watchdog", daemon=True).start()
     logger.info("Watchdog started")
