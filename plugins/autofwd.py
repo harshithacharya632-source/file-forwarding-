@@ -225,16 +225,19 @@ async def autoforward(bot, message):
     try:
         client = await get_client(bot, user_id)
     except Exception as e:
+        logger.error(f"[auto {user_id}] could not start the bot/userbot: {e!r}")
         return await wait.edit(f"Could not start your bot/userbot:\n<code>{e}</code>")
     try:
         await client.get_messages(chat_id, last_msg_id)
-    except Exception:
+    except Exception as e:
+        logger.error(f"[auto {user_id}] cannot read the source chat {chat_id}: {e!r}")
         return await wait.edit(f"Source channel may be private. Use a Userbot (the account must be a member there) or make your [bot](t.me/{_bot['username']}) an admin there.",
                                disable_web_page_preview=True)
     try:
         k = await client.send_message(to_chat, "Testing......")
         await k.delete()
-    except Exception:
+    except Exception as e:
+        logger.error(f"[auto {user_id}] cannot post in the target chat {to_chat}: {e!r}")
         return await wait.edit(f"Please make your [bot / userbot](t.me/{_bot['username']}) an admin in the target channel with permission to post.",
                                disable_web_page_preview=True)
     try:
