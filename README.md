@@ -106,6 +106,14 @@ The log (for example the Koyeb log) has these lines, so you can see what the bot
 - `completed ...` or `cancelled by the user ...` when a forward ends
 - `[auto ...] sent ... new file(s)` for auto forward
 
+Errors are written to the log too, as lines that start with `ERROR`, with what happened and where:
+
+- `could not send message 6 to -100...: CHAT_WRITE_FORBIDDEN` when one file cannot be sent
+- `cannot read the source chat ...` and `cannot post in the target chat ...` with the real reason from Telegram
+- `could not start the bot/userbot ...` when a bot token or session does not work
+- `error at message ...` with the full traceback when a forward breaks in the middle (it then tries again by itself)
+- `Unhandled error in a background task ...` for anything else nobody caught
+
 ## Files forwarded per user
 
 Every file a user forwards (`/forward` or `/autoforward`) is counted. The owner sees the numbers in `/stats`. Counting starts with this version, older forwards are not counted. Files that could not be sent are not counted.
