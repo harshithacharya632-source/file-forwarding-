@@ -1,3 +1,4 @@
+import logging
 
 
 from pyrogram.errors import UserNotParticipant
@@ -25,6 +26,8 @@ CANCEL_BTN = InlineKeyboardMarkup([[InlineKeyboardButton('⛒ Cᴀɴᴄᴇʟ ⛒
 
 
 
+logger = logging.getLogger(__name__)
+
 @Client.on_message(filters.command("unequify") & filters.private)
 async def unequify(client, message):
    user_id = message.from_user.id
@@ -47,7 +50,7 @@ async def unequify(client, message):
        buttons = [
            [
                InlineKeyboardButton(
-                   text=f"✧ Jᴏɪɴ {channel.capitalize().replace("_", " ")}✧", url=f"https://t.me/{channel}"
+                   text=f"✧ Jᴏɪɴ {channel.capitalize().replace('_', ' ')}✧", url=f"https://t.me/{channel}"
                )
            ]
        for channel in not_joined_channels
@@ -64,8 +67,11 @@ async def unequify(client, message):
        return await message.reply_text(text=text, reply_markup=InlineKeyboardMarkup(buttons))
         
    target = await client.ask(user_id, text="Forward The Last Message From Target Chat Or Send Last Message Link.\n/cancel - To Cancel This Process")
-   if target.text.startswith("/"):
+   if target.text and target.text.startswith("/"):
       return await message.reply("Pʀᴏᴄᴇꜱꜱ Cᴀɴᴄᴇʟʟᴇᴅ !")
+   elif target.forward_from_chat and target.forward_from_chat.type in [enums.ChatType.CHANNEL, enums.ChatType.SUPERGROUP]:
+      last_msg_id = target.forward_from_message_id
+      chat_id = target.forward_from_chat.username or target.forward_from_chat.id
    elif target.text:
       regex = re.compile(r"(https://)?(t\.me/|telegram\.me/|telegram\.dog/)(c/)?(\d+|[a-zA-Z_0-9]+)/(\d+)$")
       match = regex.match(target.text.replace("?single", ""))
@@ -75,9 +81,6 @@ async def unequify(client, message):
       last_msg_id = int(match.group(5))
       if chat_id.isnumeric():
          chat_id  = int(("-100" + chat_id))
-   elif fromid.forward_from_chat.type in ['channel', 'supergroup']:
-        last_msg_id = target.forward_from_message_id
-        chat_id = target.forward_from_chat.username or target.forward_from_chat.id
    else:
         return await message.reply_text("Iɴᴠᴀʟɪᴅ !")
    confirm = await client.ask(user_id, text="Sᴇɴᴅ /yes To Sᴛᴀʀᴛ Tʜᴇ Pʀᴏᴄᴇꜱꜱ Aɴᴅ /no To Cᴀɴᴄᴇʟ Tʜɪꜱ Pʀᴏᴄᴇꜱꜱ!")
@@ -87,11 +90,13 @@ async def unequify(client, message):
    try:
       bot = await start_clone_bot(CLIENT.client(_bot))
    except Exception as e:
+      logger.error(f"[unequify {user_id}] could not start the bot/userbot: {e!r}")
       return await sts.edit(e)
    try:
        k = await bot.send_message(chat_id, text="Tᴇꜱᴛɪɴɢ")
        await k.delete()
-   except:
+   except Exception as e:
+       logger.error(f"[unequify {user_id}] cannot post in {chat_id}: {e!r}")
        await sts.edit(f"Please Make Your [Userbot](t.me/{_bot['username']}) Admin In Target Chat With Full Permissions")
        return await bot.stop()
    MESSAGES = []
@@ -139,16 +144,10 @@ async def unequify(client, message):
          await bot.delete_messages(chat_id, DUPLICATE)
          deleted += len(DUPLICATE)
    except Exception as e:
+       logger.error(f"[unequify {user_id}] error: {e!r}", exc_info=True)
        temp.lock[user_id] = False 
        await sts.edit(f"**Error**\n\n`{e}`")
        return await bot.stop()
    temp.lock[user_id] = False
    await sts.edit(Translation.DUPLICATE_TEXT.format(total, deleted, "Cᴏᴍᴩʟᴇᴛᴇᴅ"), reply_markup=COMPLETED_BTN)
    await bot.stop()
-   
-
-
-
-
-
-
