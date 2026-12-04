@@ -71,7 +71,6 @@ async def run_forward(user, frwd_id, m, resumed=False):
     sts = STS(frwd_id)
     i = sts.get(full=True)
     _bot, caption, forward_tag, data, protect, button = await sts.get_data(user)
-    batch_mode = bool(forward_tag or TURBO_MODE)    # 100 files per request (with tag = forward-tag mode, without tag = turbo)
     cfg = await db.get_configs(user)
     if not _bot:
       if resumed:
@@ -118,26 +117,12 @@ async def run_forward(user, frwd_id, m, resumed=False):
     temp.lock[user] = locked = True
     temp.ACTIVE[user] = frwd_id
     if locked:
-        pool = None
-        editor = None
         try:
           MSG = []
-          SRC = []
           pling=0
           pacer = Pacer(user, sleep)
           sts.pacer = pacer
           disabled = await db.get_filters(user)
-          if TURBO_MODE and not forward_tag and TURBO_CAPTIONS and not TURBO_REMOVE_CAPTION:
-             editor = CaptionEditor(client, sts.get('TO'), user)
-             editor.start()
-             await send(client, user, "⚡ Turbo mode: files are forwarded 100 at a time, their captions are rewritten right after, in the background.")
-          elif TURBO_MODE and not forward_tag:
-             await send(client, user, "⚡ Turbo mode: files are sent 100 at a time without the 'Forwarded from' tag. " + ("Captions are removed." if TURBO_REMOVE_CAPTION else "Captions stay as in the source."))
-          if EXTRA_BOT_TOKENS.strip() and not batch_mode:     # FAST MODE: more bots send together
-             extras = await start_extra_bots(user, sts, lambda text: send(client, user, text))
-             if extras:
-                pool = BotPool(user, client, extras, sleep)
-                await send(client, user, f"🚀 Fast mode: {len(extras) + 1} bots are sending together.")
           await save_progress(user, m, sts)
           await edit(m, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', 10, sts)
           print(f"Starting Forwarding Process... From :{sts.get('FROM')} To: {sts.get('TO')} Totel: {sts.get('limit')} Stats : {sts.get('skip')})")
@@ -154,16 +139,14 @@ async def run_forward(user, frwd_id, m, resumed=False):
                 await wait_if_paused(user, m, sts)
                 if await is_cancelled(client, user, m, sts):
                    return
-                if not batch_mode:
+                if not forward_tag:
                    await save_progress(user, m, sts)   # everything before this message is done
                 if temp.SHUTTING_DOWN:
                    return   # bot is stopping: the next start continues from the saved position
-                if pling % (100 if batch_mode else 20) == 0: 
+                if pling %20 == 0: 
                    cfg = await db.get_configs(user)          # settings changed meanwhile (delay, HDTC / PreDVD) apply at once
                    sleep = pick_delay(cfg, _bot['is_bot'])
                    pacer.base = float(sleep)
-                   if pool:
-                      pool.set_delay(sleep)
                    disabled = await db.get_filters(user)
                    log_progress(user, sts, sleep)
                    await edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', 10, sts)
@@ -181,50 +164,26 @@ async def run_forward(user, frwd_id, m, resumed=False):
                 if blocked_quality(message, cfg) or settings_filtered(message, cfg, disabled):          # HDTC / PreDVD switched off -> skip this file
                    sts.add('filtered')
                    continue
-                if batch_mode:
+                if forward_tag:
                    MSG.append(message.id)
-                   SRC.append(message)
                    notcompleted = len(MSG)
-                   if notcompleted >= 100:          # a full batch (the last, smaller batch is sent after the loop)
-                      res = await forward(client, MSG, m, sts, protect, drop_author=not forward_tag)
-                      if editor:
-                         editor.add(res, SRC, caption)           # caption rewriting runs in the background
+                   completed = sts.get('total') - sts.get('fetched')
+                   if ( notcompleted >= 100 
+                        or completed <= 100): 
+                      await forward(client, MSG, m, sts, protect)
                       sts.add('total_files', notcompleted)
                       await count_forwarded(user, notcompleted)
                       await save_progress(user, m, sts)
-                      if forward_tag:
-                         await asyncio.sleep(max(10, sleep))           # forward-tag mode: as before
-                      else:
-                         pause = max(TURBO_BATCH_PAUSE, getattr(sts, 'turbo_pause', TURBO_BATCH_PAUSE))
-                         await nap(user, pause)
-                         sts.turbo_pause = max(TURBO_BATCH_PAUSE, pause - 1)   # calm again -> faster again
+                      await asyncio.sleep(max(10, sleep))
                       MSG = []
-                      SRC = []
                 else:
                    new_caption = custom_caption(message, caption)
                    details = {"msg_id": message.id, "media": media(message), "caption": new_caption, 'button': button, "protect": protect}
-                   if pool:
-                      sent_ok = await pool.send(details, m, sts)      # several bots, one after another
-                   else:
-                      sent_ok = await copy(client, details, m, sts)   # False = the file could not be sent (counted as Deleted)
-                   if sent_ok:
+                   if await copy(client, details, m, sts):      # False = the file could not be sent (counted as Deleted)
                       sts.add('total_files')
                       await count_forwarded(user, 1)
                    temp.BEAT[user] = time.time()
-                   if not pool:
-                      await pacer.wait(lambda secs: edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', secs, sts))
-          if batch_mode and MSG:             # the last, smaller batch
-             notcompleted = len(MSG)
-             res = await forward(client, MSG, m, sts, protect, drop_author=not forward_tag)
-             if editor:
-                editor.add(res, SRC, caption)
-             sts.add('total_files', notcompleted)
-             await count_forwarded(user, notcompleted)
-             await save_progress(user, m, sts)
-             MSG = []
-             SRC = []
-          if editor:                          # wait until every caption is rewritten
-             await editor.drain(lambda text: send(client, user, text))
+                   await pacer.wait(lambda secs: edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', secs, sts))
         except Exception as e:
             if temp.SHUTTING_DOWN:
                return   # bot is restarting: the saved progress continues after the restart
@@ -233,40 +192,31 @@ async def run_forward(user, frwd_id, m, resumed=False):
                temp.IS_FRWD_CHAT.remove(sts.TO)
             await stop(client, user, keep_job=True)
             return f'<b>Error :</b>\n<code>{e}</code>'   # tried again by run_with_retry
-        finally:
-            await close_pool(pool)      # stop the extra bots
-            if editor:
-                await editor.close()    # stop the caption editor
         temp.IS_FRWD_CHAT.remove(sts.TO)
         logger.info(f"[forward {user}] completed: sent {sts.get('total_files')}, filtered {sts.get('filtered')}, failed/deleted {sts.get('deleted')}")
         await send(client, user, "Fᴏʀᴡᴀʀᴅɪɴɢ Cᴏᴍᴩʟᴇᴛᴇᴅ 😇")
         await edit(m, 'Completed', "completed", sts) 
         await stop(client, user)
             
-async def send_file(bot, msg, sts, same_bot=True):
-   """Sends one message to the target chat. FloodWait / other errors are raised, the caller handles them.
-   same_bot=False: a file_id of another bot is useless here, so the bot copies the message itself."""
-   if same_bot and msg.get("media") and msg.get("caption"):
-      await bot.send_cached_media(
-            chat_id=sts.get('TO'),
-            file_id=msg.get("media"),
-            caption=msg.get("caption"),
-            parse_mode=enums.ParseMode.HTML,
-            reply_markup=msg.get('button'),
-            protect_content=msg.get("protect"))
-   else:
-      await bot.copy_message(
-            chat_id=sts.get('TO'),
-            from_chat_id=sts.get('FROM'),
-            caption=msg.get("caption"),
-            message_id=msg.get("msg_id"),
-            parse_mode=enums.ParseMode.HTML,
-            reply_markup=msg.get('button'),
-            protect_content=msg.get("protect"))
-
 async def copy(bot, msg, m, sts):
    try:                                  
-     await send_file(bot, msg, sts)
+     if msg.get("media") and msg.get("caption"):
+        await bot.send_cached_media(
+              chat_id=sts.get('TO'),
+              file_id=msg.get("media"),
+              caption=msg.get("caption"),
+              parse_mode=enums.ParseMode.HTML,
+              reply_markup=msg.get('button'),
+              protect_content=msg.get("protect"))
+     else:
+        await bot.copy_message(
+              chat_id=sts.get('TO'),
+              from_chat_id=sts.get('FROM'),    
+              caption=msg.get("caption"),
+              message_id=msg.get("msg_id"),
+              parse_mode=enums.ParseMode.HTML,
+              reply_markup=msg.get('button'),
+              protect_content=msg.get("protect"))
      return True
    except FloodWait as e:
      pacer = getattr(sts, 'pacer', None)
@@ -285,27 +235,20 @@ async def copy(bot, msg, m, sts):
      sts.add('deleted')
      return False
         
-async def forward(bot, msg, m, sts, protect, drop_author=False):
-   try:
-     extra = {}
-     if drop_author:                      # turbo: no "Forwarded from" tag
-        extra['drop_author'] = True
-        if TURBO_REMOVE_CAPTION:
-           extra['remove_caption'] = True
-     return await bot.forward_messages(
+async def forward(bot, msg, m, sts, protect):
+   try:                             
+     await bot.forward_messages(
            chat_id=sts.get('TO'),
            from_chat_id=sts.get('FROM'), 
            protect_content=protect,
-           message_ids=msg,
-           **extra)
+           message_ids=msg)
    except FloodWait as e:
-     logger.info(f"[forward {_uid(sts)}] Telegram FloodWait: must wait {e.value}s (batch mode)")
+     logger.info(f"[forward {_uid(sts)}] Telegram FloodWait: must wait {e.value}s (forward-tag mode)")
      temp.BEAT[_uid(sts)] = time.time() + e.value + 60     # waiting for Telegram is not a stall
-     sts.turbo_pause = min(max(getattr(sts, 'turbo_pause', TURBO_BATCH_PAUSE), TURBO_BATCH_PAUSE) * 2, TURBO_MAX_PAUSE)
      await edit(m, 'Progressing', e.value, sts)
-     await asyncio.sleep(e.value + 1)
+     await asyncio.sleep(e.value)
      await edit(m, 'Progressing', 10, sts)
-     return await forward(bot, msg, m, sts, protect, drop_author)
+     await forward(bot, msg, m, sts, protect)
 
 PROGRESS = """
 📈 Pᴇʀᴄᴇɴᴛᴀɢᴇ : {0} %
@@ -459,13 +402,6 @@ def pick_delay(cfg, is_bot):
    return d if d > 0 else (1 if is_bot else 10)
 
 # ---------------- speed control: files in rounds, a break after every round, slows down by itself on FloodWait
-TURBO_MODE = os.environ.get("TURBO_MODE", "1").strip().lower() not in ("0", "false", "no", "off")
-# TURBO_MODE (ON by default; TURBO_MODE=0 in Koyeb switches it off): ONE bot sends up to 100 files in a single request
-# (no "Forwarded from" tag). Much faster, but the captions can NOT be rewritten: they stay as in the source,
-# unless TURBO_REMOVE_CAPTION is on (then no caption at all).
-TURBO_BATCH_PAUSE = 3.0   # seconds between two batches of 100 files
-TURBO_MAX_PAUSE = 30.0    # after a FloodWait the pause doubles up to this value and then shrinks again, batch by batch
-TURBO_REMOVE_CAPTION = os.environ.get("TURBO_REMOVE_CAPTION", "").strip().lower() in ("1", "true", "yes", "on")
 FILES_BEFORE_BREAK = 30   # send this many files, then take a break
 BREAK_SECONDS = 30        # length of that break
 ADAPTIVE_SLOWDOWN = False # True = every FloodWait also makes the delay / break longer (safer but slower). False = fixed speed
@@ -497,7 +433,6 @@ class Pacer:
       self.rest = learned.get('rest', BREAK_SECONDS)
       self.count = 0
       self.calm = 0
-      self._mark = None      # when the last file's wait ended
 
    @property
    def delay(self):
@@ -508,7 +443,6 @@ class Pacer:
 
    def flood(self, seconds=0):
       self.count = 0          # Telegram already made us wait -> a new round of files starts
-      self._mark = None
       self.calm = 0
       if not ADAPTIVE_SLOWDOWN:
          return
@@ -520,10 +454,7 @@ class Pacer:
       """Call after every file that was sent."""
       self.count += 1
       if self.count < FILES_BEFORE_BREAK:
-         spent = (_now() - self._mark) if self._mark is not None else 0.0   # time already used by sending / saving this file
-         await nap(self.user, max(0.0, self.delay - spent), self.watch)
-         self._mark = _now()
-         return
+         return await nap(self.user, self.delay, self.watch)
       self.count = 0
       self.calm += 1
       if ADAPTIVE_SLOWDOWN and self.calm >= 3 and (self.extra > 0 or self.rest > BREAK_SECONDS):
@@ -536,7 +467,6 @@ class Pacer:
          try: await on_break(int(self.rest))
          except Exception: pass
       await nap(self.user, self.rest, self.watch)
-      self._mark = _now()
       if on_break:
          try: await on_break(10)
          except Exception: pass
@@ -566,207 +496,6 @@ def settings_filtered(msg, cfg, disabled):
       if cfg.get('size_limit') is False and mb >= limit_mb:   # "less than X MB" are forwarded
          return True
    return False
-
-# ---------------- FAST MODE: several bots send one after another (order stays the same)
-EXTRA_BOT_TOKENS = os.environ.get("EXTRA_BOT_TOKENS", "")   # more bot tokens (space or comma between them); every bot must be admin in the target channel
-POOL_BOT_DELAY = 3.0      # seconds between two files of the SAME bot (about 20 files a minute per bot, under Telegram's flood limit)
-
-def _now():
-   return time.monotonic()
-
-class Worker:
-   def __init__(self, name, client, is_main):
-      self.name, self.client, self.is_main = name, client, is_main
-      self.ready_at = 0.0
-
-class BotPool:
-   """The main bot and the extra bots send the files one after another, in the original order.
-   Every bot waits POOL_BOT_DELAY seconds between its own files (so it never reaches Telegram's flood limit)
-   and the next bot sends meanwhile: speed = number of bots x one bot.
-   A bot that still gets a FloodWait rests for that time, the other bots go on."""
-   def __init__(self, user, main, extras, delay):
-      self.user = user
-      self.delay = max(float(delay), POOL_BOT_DELAY)
-      self.workers = [Worker('main bot', main, True)] + [Worker(f'extra bot {n}', c, False) for n, c in enumerate(extras, 1)]
-
-   def set_delay(self, delay):
-      self.delay = max(float(delay), POOL_BOT_DELAY)
-
-   async def send(self, msg, m, sts):
-      """Send one file with the bot that is ready first. Returns True / False like copy()."""
-      while True:
-         w = min(self.workers, key=lambda x: x.ready_at)
-         await nap(self.user, w.ready_at - _now())
-         if temp.SHUTTING_DOWN:
-            raise RuntimeError("bot is restarting")
-         if temp.CANCEL.get(self.user):
-            return False
-         try:
-            await send_file(w.client, msg, sts, same_bot=w.is_main)
-            w.ready_at = _now() + self.delay
-            return True
-         except FloodWait as e:
-            logger.info(f"[forward {self.user}] FloodWait {e.value}s for the {w.name}: it rests, the other bots go on")
-            w.ready_at = _now() + e.value + 1
-            temp.BEAT[self.user] = time.time() + e.value + 60
-         except Exception as e:
-            if temp.SHUTTING_DOWN:
-               raise
-            if not w.is_main and len(self.workers) > 1:      # a broken extra bot is dropped, the file is sent by another bot
-               logger.error(f"[forward {self.user}] {w.name} failed ({type(e).__name__}: {e}) and is not used any more")
-               self.workers.remove(w)
-               try: await w.client.stop()
-               except Exception: pass
-               continue
-            logger.error(f"[forward {self.user}] could not send message {msg.get('msg_id')} to {sts.get('TO')}: {type(e).__name__}: {e}")
-            sts.add('deleted')
-            return False
-
-async def start_extra_bots(user, sts, notify):
-   """Starts the bots from EXTRA_BOT_TOKENS. A bot that cannot read the source or is not an admin in the target is skipped."""
-   ready = []
-   for n, token in enumerate([t for t in re.split(r'[\s,]+', EXTRA_BOT_TOKENS) if t], 1):
-      c, who = None, f"Extra bot {n}"
-      try:
-         c = CLIENT.client({'is_bot': True, 'token': token})
-         await c.start()
-         me = await c.get_me()
-         who = f"Extra bot {n} (@{me.username})" if getattr(me, 'username', None) else who
-         await c.get_messages(sts.get('FROM'), sts.get('limit'))
-         member = await c.get_chat_member(sts.get('TO'), "me")
-         is_admin = member.status in (enums.ChatMemberStatus.ADMINISTRATOR, enums.ChatMemberStatus.OWNER)
-         if not is_admin or getattr(getattr(member, 'privileges', None), 'can_post_messages', True) is False:
-            raise RuntimeError("it is not an admin (with permission to post) in the target channel")
-         ready.append(c)
-      except Exception as e:
-         logger.error(f"[forward {user}] {who} skipped: {type(e).__name__}: {e}")
-         try: await notify(f"⚠️ {who} is not used: {e}")
-         except Exception: pass
-         if c:
-            try: await c.stop()
-            except Exception: pass
-   return ready
-
-async def close_pool(pool):
-   if not pool:
-      return
-   for w in pool.workers:
-      if not w.is_main:
-         try: await w.client.stop()
-         except Exception: pass
-
-# ---------------- TURBO + CAPTIONS: forward 100 files at once, then rewrite their captions in the background
-TURBO_CAPTIONS = os.environ.get("TURBO_CAPTIONS", "1").strip().lower() not in ("0", "false", "no", "off")
-# TURBO_CAPTIONS (ON by default; TURBO_CAPTIONS=0 keeps the original captions = fastest): turbo cannot change captions while
-# forwarding, so the captions are rewritten right afterwards (links/tags removed, file name, duration, language, size ...)
-EDIT_DELAY = 0.5          # seconds between two caption edits (grows after a FloodWait, shrinks again)
-EDIT_MAX_DELAY = 8.0
-
-def same_file(new, src):
-   """True if the forwarded copy really is the copy of this source message (so a caption never lands on the wrong file)."""
-   kind = getattr(src, 'media', None)
-   if not kind or getattr(new, 'media', None) != kind:
-      return False
-   a, b = getattr(new, kind.value, None), getattr(src, kind.value, None)
-   sa, sb = getattr(a, 'file_size', None), getattr(b, 'file_size', None)
-   return sa == sb if (sa is not None and sb is not None) else True
-
-class CaptionEditor:
-   """Rewrites the captions of forwarded files one after another, in the background, while the next batches go out."""
-   def __init__(self, client, to_chat, user, watch=True):
-      self.client, self.to, self.user, self.watch = client, to_chat, user, watch
-      self.queue = asyncio.Queue()
-      self.delay = EDIT_DELAY
-      self.done = self.failed = self.skipped = 0
-      self.streak = 0
-      self.busy = False
-      self.task = None
-
-   def start(self):
-      self.task = asyncio.create_task(self._run())
-
-   def pending(self):
-      return self.queue.qsize() + (1 if self.busy else 0)
-
-   def add(self, new_msgs, src_msgs, template):
-      """Pairs every forwarded copy with its source message and queues the new caption. Returns how many were queued."""
-      if new_msgs is None:
-         new_msgs = []
-      elif not isinstance(new_msgs, list):
-         new_msgs = [new_msgs]
-      if len(new_msgs) != len(src_msgs):
-         logger.warning(f"[forward {self.user}] Telegram returned {len(new_msgs)} messages for {len(src_msgs)} files: captions of this batch are left as they are")
-         self.skipped += len(src_msgs)
-         return 0
-      queued = 0
-      for new, src in zip(new_msgs, src_msgs):
-         if not new or getattr(new, 'empty', False) or not same_file(new, src):
-            self.skipped += 1
-            continue
-         cap = custom_caption(src, template)
-         if cap is None:
-            continue
-         self.queue.put_nowait((new.id, cap))
-         queued += 1
-      return queued
-
-   async def _edit(self, msg_id, cap):
-      while True:
-         try:
-            await self.client.edit_message_caption(chat_id=self.to, message_id=msg_id, caption=cap, parse_mode=enums.ParseMode.HTML)
-            self.done += 1
-            self.streak += 1
-            if self.streak >= 20:                       # 20 edits without a FloodWait -> a little faster again
-               self.streak = 0
-               self.delay = max(EDIT_DELAY, self.delay * 0.85)
-            return
-         except MessageNotModified:
-            self.done += 1
-            return
-         except FloodWait as e:
-            logger.info(f"[forward {self.user}] Telegram FloodWait: must wait {e.value}s (caption edit)")
-            temp.BEAT[self.user] = time.time() + e.value + 60
-            self.delay = min(max(self.delay * 2, 1.0), EDIT_MAX_DELAY)
-            self.streak = 0
-            await asyncio.sleep(e.value + 1)
-
-   async def _run(self):
-      while True:
-         item = await self.queue.get()
-         if item is None:
-            return
-         self.busy = True
-         try:
-            await self._edit(*item)
-         except asyncio.CancelledError:
-            raise
-         except Exception as e:
-            self.failed += 1
-            logger.error(f"[forward {self.user}] caption of message {item[0]} could not be changed: {type(e).__name__}: {e}")
-         finally:
-            self.busy = False
-         await nap(self.user, self.delay, self.watch)
-
-   async def drain(self, notify=None):
-      """Wait until every queued caption is rewritten (stops at once when the forward is cancelled)."""
-      total = self.pending()
-      if notify and total > 5:
-         try: await notify(f"✏️ Forwarding done. Now rewriting the captions of {total} files...")
-         except Exception: pass
-      while self.pending() > 0:
-         if (self.watch and temp.CANCEL.get(self.user)) or temp.SHUTTING_DOWN:
-            return
-         if self.task and self.task.done():
-            return
-         temp.BEAT[self.user] = time.time()
-         await asyncio.sleep(1)
-      logger.info(f"[forward {self.user}] captions rewritten: {self.done}, failed: {self.failed}, left unchanged: {self.skipped}")
-
-   async def close(self):
-      if self.task and not self.task.done():
-         self.task.cancel()
-         try: await self.task
-         except BaseException: pass
 
 async def is_cancelled(client, user, msg, sts):
    if temp.CANCEL.get(user)==True:
