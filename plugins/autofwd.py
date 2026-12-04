@@ -12,7 +12,7 @@ from pyrogram.types import (InlineKeyboardButton, InlineKeyboardMarkup, Callback
 from database import db
 from config import Config
 from .test import CLIENT, parse_buttons
-from .regix import custom_caption, media, blocked_quality, settings_filtered, Pacer, count_forwarded
+from .regix import custom_caption, media, blocked_quality, settings_filtered, Pacer, count_forwarded, TURBO_MODE, TURBO_REMOVE_CAPTION, TURBO_CAPTIONS, CaptionEditor
 from .public import SYD_CHANNELS
 
 logger = logging.getLogger(__name__)
@@ -119,6 +119,32 @@ async def process_job(bot, job):
         pacer = _pacers[user_id] = Pacer(user_id, base, watch=False)
     pacer.base = float(base)
     sent_n = 0
+    if TURBO_MODE and not configs['forward_tag']:
+        # TURBO: all new posts go in ONE request, no tag, captions stay as in the source
+        kept = [m for m in msgs if not m.service and not settings_filtered(m, configs, disabled) and not blocked_quality(m, configs)]
+        ids = [m.id for m in kept]
+        try:
+            if ids:
+                extra = {'remove_caption': True} if TURBO_REMOVE_CAPTION else {}
+                res = await client.forward_messages(chat_id=job['to_chat'], from_chat_id=job['from_chat'], message_ids=ids,
+                                                    protect_content=configs['protect'], drop_author=True, **extra)
+                if TURBO_CAPTIONS and not TURBO_REMOVE_CAPTION:        # then rewrite their captions
+                    editor = CaptionEditor(client, job['to_chat'], user_id, watch=False)
+                    editor.start()
+                    try:
+                        editor.add(res, kept, configs['caption'])
+                        await editor.drain()
+                    finally:
+                        await editor.close()
+                await count_forwarded(user_id, len(ids))
+                logger.info(f"[auto {user_id}] turbo: sent {len(ids)} new file(s) {job['from_chat']} -> {job['to_chat']}")
+            await db.auto.update_one({'_id': job['_id']}, {'$set': {'last_id': msgs[-1].id}})
+            job['last_id'] = msgs[-1].id
+            return
+        except FloodWait:
+            raise                      # handled by the loop: waits, then the same posts are tried again
+        except Exception as e:
+            logger.error(f"[auto {user_id}] turbo batch failed ({type(e).__name__}: {e}), sending them one by one")
     for m in msgs:
         if not m.service and not settings_filtered(m, configs, disabled) and not blocked_quality(m, configs):
             try:
