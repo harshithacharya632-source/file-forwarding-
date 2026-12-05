@@ -84,6 +84,7 @@ You do not have to wait for a forward to finish. Send `/forward` again and start
 
 - Send `/show` to get one status message for every running task. If only 2 are running you get 2, if only 1 is running you get 1.
 - Every new `/show` deletes the messages of the previous `/show`, so the chat does not fill up.
+- The Task messages of `/show` refresh themselves every 10 seconds (for one hour) and show the real status: Forwarding, Sleeping (with the seconds left, for example during the break after every 30 files) or Paused. A task that has ended is marked as no longer running. Change `SHOW_REFRESH_SECONDS` / `SHOW_REFRESH_MAX` in `plugins/regix.py` to change this.
 - A task keeps its number until it ends (if Task 1 finishes, Task 2 stays Task 2). A free number is used again by the next forward.
 - Every status shows the source and target chat names.
 - All forwards of a user use the same bot / userbot, so Telegram's flood limits are shared between the tasks. With 3 tasks each one can get slower or wait more often.
