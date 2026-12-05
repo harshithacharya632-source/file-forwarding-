@@ -139,6 +139,7 @@ class Database:
             'protect': None,
             'button': None,
             'db_uri': None,
+            'hdtc_dump': None,      # {'chat_id': ..., 'title': ...} = HDTC / PreDVD files go to this channel
             'filters': {
                'poll': True,
                'text': True,
