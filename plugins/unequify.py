@@ -7,6 +7,7 @@ import re, asyncio
 from database import db
 from config import temp
 from .public import SYD_CHANNELS
+from .regix import user_tids
 from .test import CLIENT , start_clone_bot
 from translation import Translation
 from pyrogram import Client, filters, enums
@@ -32,7 +33,7 @@ logger = logging.getLogger(__name__)
 async def unequify(client, message):
    user_id = message.from_user.id
    temp.CANCEL[user_id] = False
-   if temp.lock.get(user_id) and str(temp.lock.get(user_id))=="True":
+   if (temp.lock.get(user_id) and str(temp.lock.get(user_id))=="True") or user_tids(user_id):
       return await message.reply("Pʟᴇᴀꜱᴇ Wᴀɪᴛ Uɴᴛɪʟ Pʀᴇᴠɪᴏᴜꜱ Tᴀꜱᴋ Iꜱ Cᴏᴍᴩʟᴇᴛᴇᴅ")
    _bot = await db.get_bot(user_id)
    not_joined_channels = []
