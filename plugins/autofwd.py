@@ -12,7 +12,7 @@ from pyrogram.types import (InlineKeyboardButton, InlineKeyboardMarkup, Callback
 from database import db
 from config import Config
 from .test import CLIENT, parse_buttons
-from .regix import custom_caption, media, blocked_quality, settings_filtered, Pacer, count_forwarded
+from .regix import custom_caption, media, blocked_quality, settings_filtered, Pacer, count_forwarded, dump_chat
 from .public import SYD_CHANNELS
 
 logger = logging.getLogger(__name__)
@@ -67,8 +67,8 @@ async def missing_channels(bot, user_id):
     return out
 
 
-async def send_one(client, job, m, caption, forward_tag, protect, button, pacer=None):
-    to_chat, from_chat = job['to_chat'], job['from_chat']
+async def send_one(client, job, m, caption, forward_tag, protect, button, pacer=None, to_chat=None):
+    to_chat, from_chat = to_chat or job['to_chat'], job['from_chat']      # to_chat: the HDTC dump channel for HDTC / PreDVD files
     while True:
         try:
             if forward_tag:
@@ -122,7 +122,7 @@ async def process_job(bot, job):
     for m in msgs:
         if not m.service and not settings_filtered(m, configs, disabled) and not blocked_quality(m, configs):
             try:
-                await send_one(client, job, m, configs['caption'], configs['forward_tag'], configs['protect'], button, pacer)
+                await send_one(client, job, m, configs['caption'], configs['forward_tag'], configs['protect'], button, pacer, dump_chat(m, configs))
             except Exception as e:
                 key = (str(job['_id']), m.id)
                 _fails[key] = _fails.get(key, 0) + 1
