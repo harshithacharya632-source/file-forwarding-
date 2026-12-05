@@ -83,10 +83,11 @@ If the status message is lost or far up the chat, send `/show` to get it again.
 You do not have to wait for a forward to finish. Send `/forward` again and start the next one while the first is running. A user can run **3 forwards at once**; each one is a **Task** (Task 1, 2, 3) with its own status message and its own Pause / Resume / Cancel buttons.
 
 - Send `/show` to get one status message for every running task. If only 2 are running you get 2, if only 1 is running you get 1.
+- Every new `/show` deletes the messages of the previous `/show`, so the chat does not fill up.
 - A task keeps its number until it ends (if Task 1 finishes, Task 2 stays Task 2). A free number is used again by the next forward.
 - Every status shows the source and target chat names.
 - All forwards of a user use the same bot / userbot, so Telegram's flood limits are shared between the tasks. With 3 tasks each one can get slower or wait more often.
-- A target chat can have one forward at a time. To change this, edit `target_busy()` in `plugins/regix.py`.
+- Different source chats can forward into the **same target chat** at the same time. Only the same source to the same target twice is refused.
 - The number of tasks is `MAX_TASKS` in `plugins/regix.py`.
 - After a restart all running tasks continue by themselves and keep their task numbers.
 
