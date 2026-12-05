@@ -16,7 +16,8 @@ It works with a normal bot or with your own user account (userbot), so it can al
 - Pause and Resume button on a running forward
 - Allow or skip HDTC and PreDVD files (buttons in `/settings` > Filters)
 - Delay between files (`/settings` > Extra Settings > Delay), to avoid Telegram flood waits
-- `/status` shows your running forward at any time
+- Up to **3 forwards at the same time** (Task 1, Task 2, Task 3), each with its own status message, Pause and Cancel
+- `/show` shows all your running forwards at any time (only the running tasks are listed)
 - New users must be approved by the owner before they can use the bot
 
 ## Commands
@@ -28,7 +29,7 @@ It works with a normal bot or with your own user account (userbot), so it can al
 | `/autoforward` (or `/auto`) | Copy new posts automatically |
 | `/autolist` | Show running auto forwards |
 | `/autostop` | Stop an auto forward |
-| `/status` | Show your running forward (with Refresh, Pause and Cancel buttons) |
+| `/show` | Show every running forward: Task 1, Task 2, Task 3 (only the running ones), each with Refresh, Pause and Cancel buttons. `/status` does the same |
 | `/unequify` | Delete duplicate files in a channel |
 | `/settings` | Add bots, channels, caption, button, filters and more |
 | `/reset` | Reset your settings |
@@ -59,7 +60,8 @@ fwd - Forward messages (short)
 autoforward - Auto forward new posts
 autolist - Show running auto forwards
 autostop - Stop an auto forward
-status - Show your running forward
+show - Show your running forwards (Task 1, 2, 3)
+status - Same as /show
 unequify - Delete duplicate files in a channel
 settings - Change your settings
 reset - Reset your settings
@@ -74,7 +76,19 @@ donate - Support the bot
 3. Send `/forward`, then follow the steps: choose the target, send the last message (or its link) of the source channel, and say how many messages to skip.
 
 Press **Pause** on the status message to hold the forward and **Resume** to continue. Press **Cancel** to stop it for good.
-If the status message is lost or far up the chat, send `/status` to get it again.
+If the status message is lost or far up the chat, send `/show` to get it again.
+
+### Up to 3 forwards at the same time
+
+You do not have to wait for a forward to finish. Send `/forward` again and start the next one while the first is running. A user can run **3 forwards at once**; each one is a **Task** (Task 1, 2, 3) with its own status message and its own Pause / Resume / Cancel buttons.
+
+- Send `/show` to get one status message for every running task. If only 2 are running you get 2, if only 1 is running you get 1.
+- A task keeps its number until it ends (if Task 1 finishes, Task 2 stays Task 2). A free number is used again by the next forward.
+- Every status shows the source and target chat names.
+- All forwards of a user use the same bot / userbot, so Telegram's flood limits are shared between the tasks. With 3 tasks each one can get slower or wait more often.
+- A target chat can have one forward at a time. To change this, edit `target_busy()` in `plugins/regix.py`.
+- The number of tasks is `MAX_TASKS` in `plugins/regix.py`.
+- After a restart all running tasks continue by themselves and keep their task numbers.
 
 ## HDTC and PreDVD files
 
