@@ -151,7 +151,7 @@ def start_task(user, tid, coro, slot=None):
         if tid in _HOLDS:
             asyncio.ensure_future(release_client(user, tid))
         free_slot(tid)
-        for d in (temp.lock, temp.CANCEL, temp.PAUSE, temp.BEAT, _LAST_LOG):
+        for d in (temp.lock, temp.CANCEL, temp.PAUSE, temp.BEAT, _LAST_LOG, _SLEEP_UNTIL):
             d.pop(tid, None)
     task.add_done_callback(done)
     return task
@@ -415,7 +415,32 @@ def cancel_markup(tid):
 def task_markup(tid):
    return InlineKeyboardMarkup([[InlineKeyboardButton('🔄 Rᴇꜰʀᴇꜱʜ', f'refresh_frwd#{tid}')], control_row(tid)])
 
+_SLEEP_UNTIL = {}         # forward id -> time when its break (sleep) ends
+
+def _note_status(tid, status):
+   """Every status change goes through edit(): remember a break (sleep) so /show can show it too."""
+   try:
+      n = int(status)
+   except (TypeError, ValueError):
+      n = 10                 # a text status (paused, completed ...) is not a break
+   if n != 10:               # 10 means "forwarding" everywhere in this file
+      _SLEEP_UNTIL[tid] = time.time() + n
+   else:
+      _SLEEP_UNTIL.pop(tid, None)
+
+def live_status(tid):
+   """The real status of a forward now: Paused, Sleeping (with the seconds left) or Forwarding."""
+   if temp.PAUSE.get(tid):
+      return 'Pᴀᴜꜱᴇᴅ ⏸'
+   until = _SLEEP_UNTIL.get(tid)
+   if until:
+      left = math.ceil(until - time.time())
+      if left > 0:
+         return str(left)    # build_status writes "Sleeping N s"
+   return 10
+
 async def edit(msg, title, status, sts):
+   _note_status(sts.id, status)
    text, status, estimated_total_time, percentage, i = build_status(sts, status)
    button = [[InlineKeyboardButton(title, f'fwrdstatus#{status}#{estimated_total_time}#{percentage}#{i.id}')]]
    if status in ["cancelled", "completed"]:
@@ -474,12 +499,62 @@ async def pause_resume(bot, q):
       logger.error(f"Could not save pause state: {e}")
    no = task_no(tid)
    await q.answer(f"⏸ Task {no} paused. Press Resume to continue." if pausing else f"▶️ Task {no} resumed")
-   await edit(q.message, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', pause_state(tid), sts)
+   if q.message.id in _SHOW_MSGS.get(user, []):          # pressed on a /show message
+      await msg_edit(q.message, build_status(sts, live_status(tid))[0], task_markup(tid))
+   else:                                                 # pressed on the progress message
+      await edit(q.message, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', pause_state(tid), sts)
 
 _SHOW_MSGS = {}           # user id -> ids of the messages the last /show made (the /show itself and the answers)
+_SHOW_LOOPS = {}          # user id -> the background job that refreshes those messages
+SHOW_REFRESH_SECONDS = 10 # /show messages update themselves this often
+SHOW_REFRESH_MAX = 3600   # ... for this long (the Refresh button still works after that)
+
+async def _auto_refresh(user, items):
+   """Keeps the Task messages of the last /show up to date (every SHOW_REFRESH_SECONDS)."""
+   started = time.time()
+   try:
+      while time.time() - started < SHOW_REFRESH_MAX:
+         await asyncio.sleep(SHOW_REFRESH_SECONDS)
+         if temp.SHUTTING_DOWN:
+            return
+         alive = False
+         for it in items:
+            if it['ended']:
+               continue
+            tid = it['tid']
+            sts = running_sts(tid)
+            try:
+               if sts:
+                  alive = True
+                  await msg_edit(it['msg'], build_status(sts, live_status(tid))[0], task_markup(tid))
+               elif tid in _OWNER:
+                  alive = True      # between two tries (it starts again by itself): keep the last text
+               else:
+                  it['ended'] = True
+                  await msg_edit(it['msg'], f"🏁 Tᴀꜱᴋ {it['no']} : Nᴏ Lᴏɴɢᴇʀ Rᴜɴɴɪɴɢ (Fɪɴɪꜱʜᴇᴅ Oʀ Sᴛᴏᴩᴩᴇᴅ)\n\nSᴇɴᴅ /show Tᴏ Sᴇᴇ Yᴏᴜʀ Rᴜɴɴɪɴɢ Fᴏʀᴡᴀʀᴅꜱ", None)
+            except Exception as e:            # message deleted by the user, ...
+               it['ended'] = True
+               logger.debug(f"/show refresh of {user} stopped for one message: {e!r}")
+         if not alive:
+            return
+      for it in items:                        # time is over: say so, the Refresh button still works
+         if not it['ended']:
+            sts = running_sts(it['tid'])
+            if sts:
+               try:
+                  await msg_edit(it['msg'], build_status(sts, live_status(it['tid']))[0] + "\n\n⏹ Auto refresh stopped. Press Refresh or send /show.", task_markup(it['tid']))
+               except Exception:
+                  pass
+   except asyncio.CancelledError:
+      raise
+   except Exception as e:
+      logger.error(f"/show auto refresh of {user} failed: {e!r}")
 
 async def _clear_show(bot, user, chat_id):
    """Delete what the last /show left in the chat, so only the newest /show stays."""
+   loop = _SHOW_LOOPS.pop(user, None)
+   if loop:
+      loop.cancel()
    ids = _SHOW_MSGS.pop(user, [])
    if ids:
       try:
@@ -494,16 +569,19 @@ async def show_tasks(bot, message):
    user = message.from_user.id
    await _clear_show(bot, user, message.chat.id)
    mine = _SHOW_MSGS.setdefault(user, [message.id])      # the next /show deletes this one too
-   shown = 0
+   items = []
    for tid in user_tids(user):
       sts = running_sts(tid)
       if not sts:
          continue
-      text = build_status(sts, pause_state(tid))[0]
+      text = build_status(sts, live_status(tid))[0]
       sent = await message.reply_text(text, reply_markup=task_markup(tid), quote=False)
       mine.append(sent.id)
-      shown += 1
-   if shown:
+      items.append({'tid': tid, 'msg': sent, 'no': task_no(tid), 'ended': False})
+   if items:
+      loop = asyncio.create_task(_auto_refresh(user, items))
+      _SHOW_LOOPS[user] = loop
+      loop.add_done_callback(lambda t: _SHOW_LOOPS.pop(user, None) if _SHOW_LOOPS.get(user) is t else None)
       return
    if user_tids(user) or await db.get_user_fwd_jobs(user):
       sent = await message.reply_text("♻️ Your forward is starting (or saved and starting again). Send /show again in a moment.", quote=False)
@@ -519,7 +597,7 @@ async def refresh_status(bot, q):
    sts = running_sts(tid)
    if not sts:
       return await q.answer(NOT_RUNNING, show_alert=True)
-   text = build_status(sts, pause_state(tid))[0]
+   text = build_status(sts, live_status(tid))[0]
    await msg_edit(q.message, text, task_markup(tid))
    await q.answer("Updated")
 
