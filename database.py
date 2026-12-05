@@ -110,8 +110,8 @@ class Database:
     async def get_pending(self):
         return [u async for u in self.col.find({'approved': False, 'rejected': {'$ne': True}})]
 
-    async def set_fwd_paused(self, user_id, paused):
-        await self.fjob.update_one({'user_id': int(user_id)}, {'$set': {'paused': bool(paused)}})
+    async def set_fwd_paused(self, frwd_id, paused):
+        await self.fjob.update_one({'frwd_id': frwd_id}, {'$set': {'paused': bool(paused)}})
 
     async def get_all_users(self):
         return self.col.find({})
@@ -202,27 +202,39 @@ class Database:
             filters.append(str(k))
        return filters
               
-    async def add_frwd(self, user_id):
-       return await self.nfy.insert_one({'user_id': int(user_id)})
+    async def add_frwd(self, user_id, frwd_id=None):
+       return await self.nfy.insert_one({'user_id': int(user_id), 'frwd_id': frwd_id})
     
-    async def rmve_frwd(self, user_id=0, all=False):
-       data = {} if all else {'user_id': int(user_id)}
+    async def rmve_frwd(self, user_id=0, all=False, frwd_id=None):
+       if all:
+          data = {}
+       elif frwd_id:
+          data = {'frwd_id': frwd_id}      # one forward of the user
+       else:
+          data = {'user_id': int(user_id)}
        return await self.nfy.delete_many(data)
     
     async def get_all_frwd(self):
        return self.nfy.find({})
 
-    # ---- running forwards (saved so they continue after a restart)
+    # ---- running forwards (saved so they continue after a restart). One saved job per forward (a user can run 3 at a time)
     async def save_fwd_job(self, user_id, data):
-       await self.fjob.update_one({'user_id': int(user_id)}, {'$set': data}, upsert=True)
+       await self.fjob.update_one({'frwd_id': data['frwd_id']}, {'$set': {**data, 'user_id': int(user_id)}}, upsert=True)
 
-    async def get_fwd_job(self, user_id):
-       return await self.fjob.find_one({'user_id': int(user_id)})
+    async def get_fwd_job_id(self, frwd_id):
+       return await self.fjob.find_one({'frwd_id': frwd_id})
+
+    async def get_user_fwd_jobs(self, user_id):
+       return [j async for j in self.fjob.find({'user_id': int(user_id)})]
 
     async def get_fwd_jobs(self):
        return [j async for j in self.fjob.find({})]
 
+    async def del_fwd_job_id(self, frwd_id):
+       await self.fjob.delete_many({'frwd_id': frwd_id})
+
     async def del_fwd_job(self, user_id):
+       """All saved forwards of this user."""
        await self.fjob.delete_many({'user_id': int(user_id)})
      
 db = Database(DB_URL, DB_NAME)
