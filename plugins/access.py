@@ -9,7 +9,7 @@ from pyrogram import Client, filters, StopPropagation
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from database import db
 from config import Config, temp
-from .regix import BotApiMessage
+from .regix import BotApiMessage, cancel_user_tasks
 
 logger = logging.getLogger(__name__)
 
@@ -65,9 +65,10 @@ async def notify_owners(uid, name, username):
 
 async def revoke_user(uid):
     await db.set_access(uid, False)
-    temp.CANCEL[uid] = True        # a running forward stops
+    temp.CANCEL[uid] = True        # a running /unequify stops
     temp.PAUSE[uid] = False
-    await db.del_fwd_job(uid)      # and does not come back after a restart
+    cancel_user_tasks(uid)         # all running forwards stop
+    await db.del_fwd_job(uid)      # and do not come back after a restart
 
 
 # ------------------------------------------------------------------ the gate (runs before every other handler)
