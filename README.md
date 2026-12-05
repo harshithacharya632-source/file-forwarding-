@@ -15,6 +15,7 @@ It works with a normal bot or with your own user account (userbot), so it can al
 - A running forward is saved and continues by itself after a bot restart
 - Pause and Resume button on a running forward
 - Allow or skip HDTC and PreDVD files (buttons in `/settings` > Filters)
+- Send HDTC and PreDVD files to a separate **HDTC dump channel** (`/settings` > Filters > HDTC Dump)
 - Delay between files (`/settings` > Extra Settings > Delay), to avoid Telegram flood waits
 - Up to **3 forwards at the same time** (Task 1, Task 2, Task 3), each with its own status message, Pause and Cancel
 - `/show` shows all your running forwards at any time (only the running tasks are listed)
@@ -100,6 +101,20 @@ In `/settings` > Filters there are two buttons, **HDTC Files** and **PreDVD File
 - ❌ the files are skipped, they are not forwarded and are counted as "Filtered"
 
 The type is taken from the file name and the caption (for example `HDTC`, `HD-TC`, `PreDVD`, `Pre-DVD`, `PreDVDRip`). It works for `/forward` and `/autoforward`.
+
+### HDTC dump channel
+
+In `/settings` > Filters press **HDTC Dump** to add a separate channel for these files:
+
+1. Press **Add Dump Channel** and forward any message from your dump channel to the bot.
+2. From then on every HDTC and PreDVD file goes to the dump channel. All other files go to the normal target channel.
+3. **Change Channel** sets another channel, **Remove** goes back to one target channel.
+
+Good to know:
+- Your bot / userbot must be admin in the dump channel. A forward does not start if it cannot post there.
+- The two buttons above still count: if **HDTC Files** is ❌ those files are skipped, they are not sent to the dump channel. Keep them ✅ to get them in the dump channel.
+- It works for `/forward` (also with Forward Tag) and `/autoforward`, and the setting is read again while a forward is running.
+- The status message of a forward shows how many files went to the dump channel (`HDTC / PreDVD Dump`).
 
 ## Delay
 
