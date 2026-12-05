@@ -57,8 +57,12 @@ class Bot(Client):
         await idle()
         temp.SHUTTING_DOWN = True
         logging.info("OK")
+        notified = set()
         async for user in users:
            chat_id = user['user_id']
+           if chat_id in notified:      # a user can have up to 3 forwards: one notice is enough
+              continue
+           notified.add(chat_id)
            try:
               await self.send_message(chat_id, text)
               success += 1
