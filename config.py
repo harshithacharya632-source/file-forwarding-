@@ -17,13 +17,12 @@ class Config:
 
 
 class temp(object): 
-    lock = {}
-    CANCEL = {}
+    lock = {}               # forward id -> True while that forward is running  (/unequify uses the user id)
+    CANCEL = {}             # forward id -> True when the user pressed Cancel
     forwardings = 0
     BANNED_USERS = []
     IS_FRWD_CHAT = []
-    PAUSE = {}              # user_id -> True while the forward is paused
-    BEAT = {}               # user_id -> time of the last sign of life of the user's forward (stall guard)
-    CLIENTS = {}            # user_id -> the bot / userbot client of the running forward
-    ACTIVE = {}             # user_id -> id of the forward that is running (for /status)
+    PAUSE = {}              # forward id -> True while that forward is paused
+    BEAT = {}               # forward id -> time of the last sign of life of that forward (stall guard)
+    CLIENTS = {}            # user_id -> the bot / userbot client shared by the running forwards of the user
     SHUTTING_DOWN = False   # True while the bot is restarting -> running forwards keep their saved progress
