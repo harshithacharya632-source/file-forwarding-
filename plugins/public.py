@@ -2,6 +2,7 @@ import logging
 import re
 import asyncio 
 from .utils import STS
+from .regix import user_tids, MAX_TASKS
 from database import db
 from config import temp 
 from translation import Translation
@@ -37,6 +38,8 @@ async def run(bot, message):
     channels = await db.get_user_channels(user_id)
     if not channels:
        return await message.reply_text("Please Set A To Channel In /settings Before Forwarding")
+    if len(user_tids(user_id)) >= MAX_TASKS:
+       return await message.reply_text(f"{MAX_TASKS} forwards are running already. Send /show to see them. Start the next one when one is finished.")
     not_joined_channels = []
     for channel in SYD_CHANNELS:
         try:
@@ -129,7 +132,7 @@ async def run(bot, message):
         reply_markup=reply_markup
     )
     
-    STS(forward_id).store(chat_id, toid, int(skipno.text), int(last_msg_id))
+    STS(forward_id).store(chat_id, toid, int(skipno.text), int(last_msg_id), title, to_title)
 
 
 
