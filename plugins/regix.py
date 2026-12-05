@@ -58,9 +58,10 @@ def free_slot(tid):
     _OWNER.pop(tid, None)
     _SLOT.pop(tid, None)
 
-def target_busy(to):
-    """True if a forward to this target chat is running or starting (a target gets one forward at a time)."""
-    return to in temp.IS_FRWD_CHAT or any((STATUS.get(t) or {}).get('TO') == to for t in _OWNER)
+def same_forward_running(frm, to):
+    """True if this very forward (same source chat -> same target chat) is already running or starting.
+    Different sources can forward into the same target chat at the same time."""
+    return any((STATUS.get(t) or {}).get('FROM') == frm and (STATUS.get(t) or {}).get('TO') == to for t in _OWNER)
 
 def _free_target(to):
     if to in temp.IS_FRWD_CHAT:
@@ -122,8 +123,8 @@ async def pub_(bot, message):
     if frwd_id in _OWNER:
       return await message.answer("This task is already running. Send /show to see it.", show_alert=True)
     i = sts.get(full=True)
-    if target_busy(i.TO):
-      return await message.answer("In Target Chat A Task Is Progressing. Please Wait Until Task Complete", show_alert=True)
+    if same_forward_running(i.FROM, i.TO):
+      return await message.answer("This source chat is already being forwarded to this target chat. Send /show to see it.", show_alert=True)
     if len(user_tids(user)) >= MAX_TASKS:
       return await message.answer(f"{MAX_TASKS} forwards are running already. Wait until one of them is finished (send /show) and try again.", show_alert=True)
     temp.CANCEL[frwd_id] = False
@@ -475,25 +476,42 @@ async def pause_resume(bot, q):
    await q.answer(f"⏸ Task {no} paused. Press Resume to continue." if pausing else f"▶️ Task {no} resumed")
    await edit(q.message, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', pause_state(tid), sts)
 
+_SHOW_MSGS = {}           # user id -> ids of the messages the last /show made (the /show itself and the answers)
+
+async def _clear_show(bot, user, chat_id):
+   """Delete what the last /show left in the chat, so only the newest /show stays."""
+   ids = _SHOW_MSGS.pop(user, [])
+   if ids:
+      try:
+         await bot.delete_messages(chat_id, ids)
+      except Exception as e:
+         logger.debug(f"Could not delete old /show messages of {user}: {e!r}")
+
 @Client.on_message(filters.private & filters.command(['show', 'status']))
 async def show_tasks(bot, message):
-   """/show - one status message for every forward that is running now: Task 1, Task 2, Task 3 (only the running ones)."""
+   """/show - one status message for every forward that is running now: Task 1, Task 2, Task 3 (only the running ones).
+   The messages of the previous /show are deleted first. The progress message of a forward itself is not touched."""
    user = message.from_user.id
+   await _clear_show(bot, user, message.chat.id)
+   mine = _SHOW_MSGS.setdefault(user, [message.id])      # the next /show deletes this one too
    shown = 0
    for tid in user_tids(user):
       sts = running_sts(tid)
       if not sts:
          continue
       text = build_status(sts, pause_state(tid))[0]
-      await message.reply_text(text, reply_markup=task_markup(tid), quote=(shown == 0))
+      sent = await message.reply_text(text, reply_markup=task_markup(tid), quote=False)
+      mine.append(sent.id)
       shown += 1
    if shown:
       return
    if user_tids(user) or await db.get_user_fwd_jobs(user):
-      return await message.reply_text("♻️ Your forward is starting (or saved and starting again). Send /show again in a moment.", quote=True)
+      sent = await message.reply_text("♻️ Your forward is starting (or saved and starting again). Send /show again in a moment.", quote=False)
+      return mine.append(sent.id)
    autos = await db.auto.count_documents({'user_id': user})
    extra = f"\n\n🔁 Auto forwards running : {autos} (see /autolist)" if autos else ""
-   await message.reply_text("No forward is running now. Start one with /forward." + extra, quote=True)
+   sent = await message.reply_text("No forward is running now. Start one with /forward." + extra, quote=False)
+   mine.append(sent.id)
 
 @Client.on_callback_query(filters.regex(r'^refresh_frwd(#.*)?$'))
 async def refresh_status(bot, q):
