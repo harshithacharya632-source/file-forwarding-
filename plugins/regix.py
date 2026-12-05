@@ -4,11 +4,12 @@ import html as _html
 import sys 
 import math
 import time
+import itertools
 import asyncio 
 import logging
 import aiohttp
 import types as _types
-from .utils import STS
+from .utils import STS, STATUS
 from database import db 
 from .test import CLIENT , start_clone_bot
 from config import Config, temp
@@ -27,41 +28,130 @@ TEXT = Translation.TEXT
 
 
 
+MAX_TASKS = 3             # forwards one user can run at the same time (Task 1, Task 2, Task 3)
+
+_TASKS = set()
+_BY_TID = {}              # forward id -> its background task
+_OWNER = {}               # forward id -> user id        (every forward that holds a task number)
+_SLOT = {}                # forward id -> task number (1, 2, 3)
+_CLIENTS = {}             # user id -> [client, how many of his forwards use it]
+_CLIENT_LOCKS = {}        # user id -> lock (his client is started / stopped one at a time)
+_HOLDS = set()            # forward ids that hold the client of their user
+
+
+def user_tids(user):
+    """Forward ids of the forwards of this user (running or starting), Task 1 first."""
+    return sorted((t for t, u in _OWNER.items() if u == user), key=lambda t: _SLOT.get(t, 0))
+
+def task_no(tid):
+    return _SLOT.get(tid)
+
+def take_slot(user, tid, prefer=None):
+    """Give this forward the lowest free task number of the user (or the number it had before a restart)."""
+    used = {_SLOT.get(t) for t in user_tids(user)}
+    n = prefer if (prefer and prefer not in used) else next(n for n in itertools.count(1) if n not in used)
+    _OWNER[tid] = user
+    _SLOT[tid] = n
+    return n
+
+def free_slot(tid):
+    _OWNER.pop(tid, None)
+    _SLOT.pop(tid, None)
+
+def target_busy(to):
+    """True if a forward to this target chat is running or starting (a target gets one forward at a time)."""
+    return to in temp.IS_FRWD_CHAT or any((STATUS.get(t) or {}).get('TO') == to for t in _OWNER)
+
+def _free_target(to):
+    if to in temp.IS_FRWD_CHAT:
+        temp.IS_FRWD_CHAT.remove(to)
+
+def cancel_user_tasks(user):
+    """Stop every forward of this user (used when his access is taken away)."""
+    for tid in user_tids(user):
+        temp.CANCEL[tid] = True
+        temp.PAUSE[tid] = False
+
+
+async def acquire_client(user, tid, _bot):
+    """One client (bot / userbot) per user, shared by all of his running forwards.
+    A userbot session must not be started twice at the same time, so the forwards of a user share it."""
+    lock = _CLIENT_LOCKS.setdefault(user, asyncio.Lock())
+    async with lock:
+        entry = _CLIENTS.get(user)
+        if entry is None:
+            client = await start_clone_bot(CLIENT.client(_bot))
+            entry = _CLIENTS[user] = [client, 0]
+            temp.CLIENTS[user] = client
+        if tid not in _HOLDS:
+            _HOLDS.add(tid)
+            entry[1] += 1
+        return entry[0]
+
+async def release_client(user, tid):
+    """A forward lets go of the client; the last one stops it."""
+    lock = _CLIENT_LOCKS.setdefault(user, asyncio.Lock())
+    async with lock:
+        if tid not in _HOLDS:
+            return
+        _HOLDS.discard(tid)
+        entry = _CLIENTS.get(user)
+        if not entry:
+            return
+        entry[1] -= 1
+        if entry[1] > 0:
+            return
+        _CLIENTS.pop(user, None)
+        temp.CLIENTS.pop(user, None)
+        try:
+            await entry[0].stop()
+        except Exception as e:
+            logger.debug(f"[forward {user}] could not stop the client: {e!r}")
+
+
 @Client.on_callback_query(filters.regex(r'^start_public'))
 async def pub_(bot, message):
     user = message.from_user.id
-    temp.CANCEL[user] = False
-    temp.PAUSE[user] = False
     frwd_id = message.data.split("_")[2]
-    if temp.lock.get(user) and str(temp.lock.get(user))=="True":
+    if temp.lock.get(user) and str(temp.lock.get(user))=="True":      # /unequify is running
       return await message.answer("Pʟᴇᴀꜱᴇ Wᴀɪᴛ Uɴᴛɪʟ Pʀᴇᴠɪᴏᴜꜱ Tᴀꜱᴋ Cᴏᴍᴩʟᴇᴛᴇ !", show_alert=True)
     sts = STS(frwd_id)
     if not sts.verify():
       await message.answer("Your Are Clicking On My Old Button", show_alert=True)
       return await message.message.delete()
+    if frwd_id in _OWNER:
+      return await message.answer("This task is already running. Send /show to see it.", show_alert=True)
     i = sts.get(full=True)
-    if i.TO in temp.IS_FRWD_CHAT:
+    if target_busy(i.TO):
       return await message.answer("In Target Chat A Task Is Progressing. Please Wait Until Task Complete", show_alert=True)
-    prev = _BY_USER.get(user)
-    if prev and not prev.done():      # the previous forward of this user is still starting / running
-      return await message.answer("Pʟᴇᴀꜱᴇ Wᴀɪᴛ Uɴᴛɪʟ Pʀᴇᴠɪᴏᴜꜱ Tᴀꜱᴋ Cᴏᴍᴩʟᴇᴛᴇ !", show_alert=True)
-    m = await msg_edit(message.message, "Verifying Your Data's, Please Wait.")
-    start_task(user, run_with_retry(user, frwd_id, m))   # runs in the background: a forward that lasts hours must not hold one of the bot's workers
+    if len(user_tids(user)) >= MAX_TASKS:
+      return await message.answer(f"{MAX_TASKS} forwards are running already. Wait until one of them is finished (send /show) and try again.", show_alert=True)
+    temp.CANCEL[frwd_id] = False
+    temp.PAUSE[frwd_id] = False
+    n = take_slot(user, frwd_id)      # reserved at once, so a second click cannot start it twice
+    await msg_edit(message.message, f"Tᴀꜱᴋ {n} : Verifying Your Data's, Please Wait.")
+    start_task(user, frwd_id, run_with_retry(user, frwd_id, message.message))   # runs in the background: a forward that lasts hours must not hold one of the bot's workers
 
 
-_TASKS = set()
-_BY_USER = {}   # user id -> the background task of his forward
-
-def start_task(user, coro):
-    """Run a long job in the background. If it ends with an unexpected error the user is not left locked."""
+def start_task(user, tid, coro, slot=None):
+    """Run a long job in the background. If it ends with an unexpected error the forward is not left locked."""
+    if tid not in _OWNER:
+        take_slot(user, tid, slot)
     task = asyncio.create_task(coro)
     _TASKS.add(task)
-    _BY_USER[user] = task
+    _BY_TID[tid] = task
     def done(t):
         _TASKS.discard(t)
+        if _BY_TID.get(tid) is t:
+            _BY_TID.pop(tid, None)
         if not t.cancelled() and t.exception():
-            logger.error(f"Forward of user {user} ended with an error: {t.exception()!r}")
-            temp.lock[user] = False
+            logger.error(f"Forward {tid} of user {user} ended with an error: {t.exception()!r}")
+            _free_target((STATUS.get(tid) or {}).get('TO'))
+        if tid in _HOLDS:
+            asyncio.ensure_future(release_client(user, tid))
+        free_slot(tid)
+        for d in (temp.lock, temp.CANCEL, temp.PAUSE, temp.BEAT, _LAST_LOG):
+            d.pop(tid, None)
     task.add_done_callback(done)
     return task
 
@@ -69,18 +159,19 @@ def start_task(user, coro):
 async def run_forward(user, frwd_id, m, resumed=False):
     """Runs one forward. resumed=True -> continuing a saved forward after a bot restart."""
     sts = STS(frwd_id)
+    tid = frwd_id          # everything of this forward (pause, cancel, saved progress ...) belongs to the forward id
+    tag = f"{user}/T{task_no(tid)}"
     i = sts.get(full=True)
     _bot, caption, forward_tag, data, protect, button = await sts.get_data(user)
     cfg = await db.get_configs(user)
     if not _bot:
       if resumed:
-         await db.del_fwd_job(user)   # no bot any more: nothing to continue with
+         await db.del_fwd_job_id(tid)   # no bot any more: nothing to continue with
       return await msg_edit(m, "You Didn't Added Any Bot. Please Add A Bot Using /settings !", wait=True)
     try:
-      client = await start_clone_bot(CLIENT.client(_bot))
-      temp.CLIENTS[user] = client
+      client = await acquire_client(user, tid, _bot)
     except Exception as e:  
-      logger.error(f"[forward {user}] could not start the bot/userbot: {e!r}")
+      logger.error(f"[forward {tag}] could not start the bot/userbot: {e!r}")
       if resumed:
          return f"<b>Error :</b>\n<code>{e}</code>"   # tried again by run_with_retry
       return await m.edit(e)
@@ -88,52 +179,51 @@ async def run_forward(user, frwd_id, m, resumed=False):
     try: 
        await client.get_messages(sts.get("FROM"), sts.get("limit"))
     except Exception as e:
-       logger.error(f"[forward {user}] cannot read the source chat {sts.get('FROM')}: {e!r}")
+       logger.error(f"[forward {tag}] cannot read the source chat {sts.get('FROM')}: {e!r}")
        text = f"Source Chat May Be A Private Channel / Group. Use Userbot (User Must Be Member Over There) Or  If Make Your [Bot](t.me/{_bot['username']}) An Admin Over There"
        if resumed:
-          await stop(client, user, keep_job=True)
+          await stop(client, user, tid, keep_job=True)
           return text   # tried again by run_with_retry
        await msg_edit(m, text, retry_btn(frwd_id), True)
-       return await stop(client, user)
+       return await stop(client, user, tid)
     try:
        k = await client.send_message(i.TO, "Tᴇꜱᴛɪɴɢ......")
        await k.delete()
     except Exception as e:
-       logger.error(f"[forward {user}] cannot post in the target chat {i.TO}: {e!r}")
+       logger.error(f"[forward {tag}] cannot post in the target chat {i.TO}: {e!r}")
        text = f"Please Make Your [UserBot / Bot](t.me/{_bot['username']}) Admin In Target Channel With Full Permissions"
        if resumed:
-          await stop(client, user, keep_job=True)
+          await stop(client, user, tid, keep_job=True)
           return text   # tried again by run_with_retry
        await msg_edit(m, text, retry_btn(frwd_id), True)
-       return await stop(client, user)
+       return await stop(client, user, tid)
     temp.forwardings += 1
-    await db.add_frwd(user)
+    await db.add_frwd(user, tid)
     await send(client, user, "♻️ Fᴏʀᴡᴀʀᴅɪɴɢ Rᴇꜱᴜᴍᴇᴅ ᴀꜰᴛᴇʀ ʀᴇꜱᴛᴀʀᴛ" if resumed else "Fᴏʀᴡᴀʀᴅɪɴɢ Sᴛᴀʀᴛᴇᴅ 🗝️")
     if not resumed:
        sts.add(time=True)
     sleep = pick_delay(cfg, _bot['is_bot'])
     await msg_edit(m, "Pʀᴏᴄᴄᴇꜱꜱɪɴɢ...") 
     temp.IS_FRWD_CHAT.append(i.TO)
-    temp.lock[user] = locked = True
-    temp.ACTIVE[user] = frwd_id
+    temp.lock[tid] = locked = True
     if locked:
         try:
           MSG = []
           pling=0
-          pacer = Pacer(user, sleep)
+          pacer = Pacer(tid, sleep)
           sts.pacer = pacer
           disabled = await db.get_filters(user)
           await save_progress(user, m, sts)
           await edit(m, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', 10, sts)
           print(f"Starting Forwarding Process... From :{sts.get('FROM')} To: {sts.get('TO')} Totel: {sts.get('limit')} Stats : {sts.get('skip')})")
-          logger.info(f"[forward {user}] {'resumed' if resumed else 'started'} at message {sts.get('fetched')} of {sts.get('limit')}, delay {sleep}s, break {BREAK_SECONDS}s after every {FILES_BEFORE_BREAK} files")
+          logger.info(f"[forward {tag}] {'resumed' if resumed else 'started'} at message {sts.get('fetched')} of {sts.get('limit')}, delay {sleep}s, break {BREAK_SECONDS}s after every {FILES_BEFORE_BREAK} files")
           async for message in client.iter_messages(
             client,
             chat_id=sts.get('FROM'), 
             limit=int(sts.get('limit')), 
             offset=int(sts.get('fetched') or 0)   # = skip at the start, = saved position after a restart
             ):
-                temp.BEAT[user] = time.time()        # sign of life for the stall guard
+                temp.BEAT[tid] = time.time()        # sign of life for the stall guard
                 if await is_cancelled(client, user, m, sts):
                    return
                 await wait_if_paused(user, m, sts)
@@ -182,21 +272,20 @@ async def run_forward(user, frwd_id, m, resumed=False):
                    if await copy(client, details, m, sts):      # False = the file could not be sent (counted as Deleted)
                       sts.add('total_files')
                       await count_forwarded(user, 1)
-                   temp.BEAT[user] = time.time()
+                   temp.BEAT[tid] = time.time()
                    await pacer.wait(lambda secs: edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', secs, sts))
         except Exception as e:
             if temp.SHUTTING_DOWN:
                return   # bot is restarting: the saved progress continues after the restart
-            logger.error(f"[forward {user}] error at message {sts.get('fetched')}: {e!r}", exc_info=True)
-            if sts.TO in temp.IS_FRWD_CHAT:
-               temp.IS_FRWD_CHAT.remove(sts.TO)
-            await stop(client, user, keep_job=True)
+            logger.error(f"[forward {tag}] error at message {sts.get('fetched')}: {e!r}", exc_info=True)
+            _free_target(sts.TO)
+            await stop(client, user, tid, keep_job=True)
             return f'<b>Error :</b>\n<code>{e}</code>'   # tried again by run_with_retry
-        temp.IS_FRWD_CHAT.remove(sts.TO)
-        logger.info(f"[forward {user}] completed: sent {sts.get('total_files')}, filtered {sts.get('filtered')}, failed/deleted {sts.get('deleted')}")
+        _free_target(sts.TO)
+        logger.info(f"[forward {tag}] completed: sent {sts.get('total_files')}, filtered {sts.get('filtered')}, failed/deleted {sts.get('deleted')}")
         await send(client, user, "Fᴏʀᴡᴀʀᴅɪɴɢ Cᴏᴍᴩʟᴇᴛᴇᴅ 😇")
         await edit(m, 'Completed', "completed", sts) 
-        await stop(client, user)
+        await stop(client, user, tid)
             
 async def copy(bot, msg, m, sts):
    try:                                  
@@ -223,7 +312,7 @@ async def copy(bot, msg, m, sts):
      logger.info(f"[forward {_uid(sts)}] Telegram FloodWait: must wait {e.value}s (after {getattr(pacer, 'count', '?')} files in this round, the bot's own break is after {FILES_BEFORE_BREAK})")
      if pacer:
         pacer.flood(e.value)       # new round of files starts after the wait
-     temp.BEAT[_uid(sts)] = time.time() + e.value + 60     # waiting for Telegram is not a stall
+     temp.BEAT[sts.id] = time.time() + e.value + 60     # waiting for Telegram is not a stall
      await edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', e.value, sts)
      await asyncio.sleep(e.value + 1)
      await edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', 10, sts)
@@ -244,7 +333,7 @@ async def forward(bot, msg, m, sts, protect):
            message_ids=msg)
    except FloodWait as e:
      logger.info(f"[forward {_uid(sts)}] Telegram FloodWait: must wait {e.value}s (forward-tag mode)")
-     temp.BEAT[_uid(sts)] = time.time() + e.value + 60     # waiting for Telegram is not a stall
+     temp.BEAT[sts.id] = time.time() + e.value + 60     # waiting for Telegram is not a stall
      await edit(m, 'Progressing', e.value, sts)
      await asyncio.sleep(e.value)
      await edit(m, 'Progressing', 10, sts)
@@ -275,8 +364,24 @@ def _uid(sts):
    except Exception:
       return 0
 
+def _decorate(sts, text):
+   """Task number and source / target names on top of the status text."""
+   no = task_no(sts.id)
+   if no:
+      text = text.replace("</u></b>", f"</u></b>  <b>•  Tᴀꜱᴋ {no}</b>", 1)
+   d = sts.data.get(sts.id) or {}
+   info = ""
+   if d.get('from_title'):
+      info += f"<b>📤 Fʀᴏᴍ :</b> <code>{_html.escape(str(d['from_title']))}</code>\n"
+   if d.get('to_title'):
+      info += f"<b>📥 Tᴏ :</b> <code>{_html.escape(str(d['to_title']))}</code>\n"
+   if info:
+      head, _, rest = text.partition("\n")
+      text = head + "\n" + info + rest
+   return text
+
 def build_status(sts, status):
-   """The status text and its numbers (used by the status message and by /status)."""
+   """The status text and its numbers (used by the status message and by /show)."""
    i = sts.get(full=True)
    status = 'Fᴏʀᴡᴀʀᴅɪɴɢ' if status == 10 else f"Sʟᴇᴇᴩɪɴɢ {status} s" if str(status).isnumeric() else status
    total = float(i.total) or 1.0
@@ -295,13 +400,19 @@ def build_status(sts, status):
       last = f"⏰ <b>Eᴛᴀ :</b> <code>{TimeFormatter(milliseconds=remaining_ms) or '0 s'}</code>"
    text = TEXT.format(i.fetched, i.total_files, i.duplicate, i.deleted, i.skip, i.filtered, status, percentage,
                       f"{progress}\n\n{last}")
-   return text, status, estimated_total_time, percentage, i
+   return _decorate(sts, text), status, estimated_total_time, percentage, i
 
-def control_row(user):
-   """Pause / Resume and Cancel buttons of a running forward."""
-   paused = temp.PAUSE.get(user)
-   return [InlineKeyboardButton('▶️ Rᴇꜱᴜᴍᴇ' if paused else '⏸ Pᴀᴜꜱᴇ', 'resume_frwd' if paused else 'pause_frwd'),
-           InlineKeyboardButton('✖️ Cᴀɴᴄᴇʟ ✖️', 'terminate_frwd')]
+def control_row(tid):
+   """Pause / Resume and Cancel buttons of one running forward."""
+   paused = temp.PAUSE.get(tid)
+   return [InlineKeyboardButton('▶️ Rᴇꜱᴜᴍᴇ' if paused else '⏸ Pᴀᴜꜱᴇ', f"{'resume' if paused else 'pause'}_frwd#{tid}"),
+           InlineKeyboardButton('✖️ Cᴀɴᴄᴇʟ ✖️', f'terminate_frwd#{tid}')]
+
+def cancel_markup(tid):
+   return InlineKeyboardMarkup([[InlineKeyboardButton('✖️ Cᴀɴᴄᴇʟ ✖️', f'terminate_frwd#{tid}')]])
+
+def task_markup(tid):
+   return InlineKeyboardMarkup([[InlineKeyboardButton('🔄 Rᴇꜰʀᴇꜱʜ', f'refresh_frwd#{tid}')], control_row(tid)])
 
 async def edit(msg, title, status, sts):
    text, status, estimated_total_time, percentage, i = build_status(sts, status)
@@ -312,69 +423,86 @@ async def edit(msg, title, status, sts):
          InlineKeyboardButton('⦿ Sᴜᴩᴩᴏʀᴛ ⦿', url='https://t.me/Goflix_Disscussion')]
          )
    else:
-      button.append(control_row(_uid(sts)))
+      button.append(control_row(sts.id))
    await msg_edit(msg, text, InlineKeyboardMarkup(button))
 
-def pause_state(user):
-   return 'Pᴀᴜꜱᴇᴅ ⏸' if temp.PAUSE.get(user) else 10
+def pause_state(tid):
+   return 'Pᴀᴜꜱᴇᴅ ⏸' if temp.PAUSE.get(tid) else 10
 
-def running_sts(user):
-   """The STS of the forward that is running for this user, or None."""
-   frwd_id = temp.ACTIVE.get(user)
-   sts = STS(frwd_id) if frwd_id else None
-   return sts if (sts and sts.verify() and temp.lock.get(user)) else None
+def running_sts(tid):
+   """The STS of this forward if it is running now, else None."""
+   sts = STS(tid) if tid else None
+   return sts if (sts and sts.verify() and temp.lock.get(tid)) else None
 
 async def wait_if_paused(user, m, sts):
-   """Hold here while the user has paused the forward (Cancel still works)."""
-   if not temp.PAUSE.get(user):
+   """Hold here while the user has paused this forward (Cancel still works)."""
+   tid = sts.id
+   if not temp.PAUSE.get(tid):
       return
    await save_progress(user, m, sts)
-   await edit(m, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', pause_state(user), sts)
-   while temp.PAUSE.get(user) and not temp.CANCEL.get(user) and not temp.SHUTTING_DOWN:
-      temp.BEAT[user] = time.time()
+   await edit(m, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', pause_state(tid), sts)
+   while temp.PAUSE.get(tid) and not temp.CANCEL.get(tid) and not temp.SHUTTING_DOWN:
+      temp.BEAT[tid] = time.time()
       await asyncio.sleep(2)
-   if not temp.CANCEL.get(user) and not temp.SHUTTING_DOWN:
+   if not temp.CANCEL.get(tid) and not temp.SHUTTING_DOWN:
       await edit(m, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', 10, sts)
 
-@Client.on_callback_query(filters.regex(r'^(pause|resume)_frwd$'))
+def button_tid(q):
+   """The forward a button belongs to. Buttons of old messages have no id: they work while only one forward is running."""
+   user = q.from_user.id
+   tid = q.data.partition('#')[2]
+   if tid:
+      return tid if _OWNER.get(tid) == user else None
+   mine = user_tids(user)
+   return mine[0] if len(mine) == 1 else None
+
+NOT_RUNNING = "This forward is not running now. Send /show to see your running forwards."
+
+@Client.on_callback_query(filters.regex(r'^(pause|resume)_frwd(#.*)?$'))
 async def pause_resume(bot, q):
    user = q.from_user.id
-   sts = running_sts(user)
+   tid = button_tid(q)
+   sts = running_sts(tid)
    if not sts:
-      return await q.answer("No forward is running now.", show_alert=True)
+      return await q.answer(NOT_RUNNING, show_alert=True)
    pausing = q.data.startswith('pause')
-   temp.PAUSE[user] = pausing
+   temp.PAUSE[tid] = pausing
    try:
-      await db.set_fwd_paused(user, pausing)
+      await db.set_fwd_paused(tid, pausing)
    except Exception as e:
       logger.error(f"Could not save pause state: {e}")
-   await q.answer("⏸ Paused. Press Resume to continue." if pausing else "▶️ Resumed")
-   await edit(q.message, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', pause_state(user), sts)
+   no = task_no(tid)
+   await q.answer(f"⏸ Task {no} paused. Press Resume to continue." if pausing else f"▶️ Task {no} resumed")
+   await edit(q.message, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', pause_state(tid), sts)
 
-@Client.on_message(filters.private & filters.command(['status']))
-async def my_status(bot, message):
-   """Shows the running forward of this user, even if the old status message is lost."""
+@Client.on_message(filters.private & filters.command(['show', 'status']))
+async def show_tasks(bot, message):
+   """/show - one status message for every forward that is running now: Task 1, Task 2, Task 3 (only the running ones)."""
    user = message.from_user.id
-   sts = running_sts(user)
-   if sts:
-      text = build_status(sts, pause_state(user))[0]
-      markup = InlineKeyboardMarkup([[InlineKeyboardButton('🔄 Rᴇꜰʀᴇꜱʜ', 'refresh_frwd')], control_row(user)])
-      return await message.reply_text(text, reply_markup=markup, quote=True)
-   if await db.get_fwd_job(user):
-      return await message.reply_text("♻️ Your forward is saved and is starting again. Send /status again in a moment.", quote=True)
+   shown = 0
+   for tid in user_tids(user):
+      sts = running_sts(tid)
+      if not sts:
+         continue
+      text = build_status(sts, pause_state(tid))[0]
+      await message.reply_text(text, reply_markup=task_markup(tid), quote=(shown == 0))
+      shown += 1
+   if shown:
+      return
+   if user_tids(user) or await db.get_user_fwd_jobs(user):
+      return await message.reply_text("♻️ Your forward is starting (or saved and starting again). Send /show again in a moment.", quote=True)
    autos = await db.auto.count_documents({'user_id': user})
    extra = f"\n\n🔁 Auto forwards running : {autos} (see /autolist)" if autos else ""
    await message.reply_text("No forward is running now. Start one with /forward." + extra, quote=True)
 
-@Client.on_callback_query(filters.regex(r'^refresh_frwd$'))
+@Client.on_callback_query(filters.regex(r'^refresh_frwd(#.*)?$'))
 async def refresh_status(bot, q):
-   user = q.from_user.id
-   sts = running_sts(user)
+   tid = button_tid(q)
+   sts = running_sts(tid)
    if not sts:
-      return await q.answer("No forward is running now.", show_alert=True)
-   text = build_status(sts, pause_state(user))[0]
-   markup = InlineKeyboardMarkup([[InlineKeyboardButton('🔄 Rᴇꜰʀᴇꜱʜ', 'refresh_frwd')], control_row(user)])
-   await msg_edit(q.message, text, markup)
+      return await q.answer(NOT_RUNNING, show_alert=True)
+   text = build_status(sts, pause_state(tid))[0]
+   await msg_edit(q.message, text, task_markup(tid))
    await q.answer("Updated")
 
 # ---------------- HDTC / PreDVD files and the delay between files
@@ -498,28 +626,25 @@ def settings_filtered(msg, cfg, disabled):
    return False
 
 async def is_cancelled(client, user, msg, sts):
-   if temp.CANCEL.get(user)==True:
-      logger.info(f"[forward {user}] cancelled by the user at message {sts.get('fetched')}, sent {sts.get('total_files')}")
-      temp.IS_FRWD_CHAT.remove(sts.TO)
+   tid = sts.id
+   if temp.CANCEL.get(tid)==True:
+      logger.info(f"[forward {user}/T{task_no(tid)}] cancelled by the user at message {sts.get('fetched')}, sent {sts.get('total_files')}")
+      _free_target(sts.TO)
       await edit(msg, "Cancelled", "completed", sts)
-      await send(client, user, "❌ Forwarding Process Cancelled")
-      await stop(client, user)
+      await send(client, user, f"❌ Tᴀꜱᴋ {task_no(tid)} : Fᴏʀᴡᴀʀᴅɪɴɢ Pʀᴏᴄᴇꜱꜱ Cᴀɴᴄᴇʟʟᴇᴅ")
+      await stop(client, user, tid)
       return True 
    return False 
 
-async def stop(client, user, keep_job=False):
-   try:
-     await client.stop()
-   except Exception as e:
-     logger.debug(f"[forward {user}] could not stop the client: {e!r}")
-   await db.rmve_frwd(user)
-   temp.CLIENTS.pop(user, None)
+async def stop(client, user, tid, keep_job=False):
+   """Ends one forward. The client is stopped only when it is the last forward of the user that uses it."""
+   await release_client(user, tid)
+   await db.rmve_frwd(user, frwd_id=tid)
    if not keep_job:
-      await db.del_fwd_job(user)  # finished / cancelled -> nothing to continue
-      temp.PAUSE.pop(user, None)
-      temp.ACTIVE.pop(user, None)
+      await db.del_fwd_job_id(tid)  # finished / cancelled -> nothing to continue
+      temp.PAUSE.pop(tid, None)
    temp.forwardings -= 1
-   temp.lock[user] = False 
+   temp.lock[tid] = False 
     
 async def send(bot, user, text):
    try:
@@ -529,18 +654,20 @@ async def send(bot, user, text):
      
 # ------------------------------------------------------------ keep progress / continue after restart
 async def save_progress(user, m, sts):
-   """Save where the forward is, so it can continue after a bot restart."""
-   if temp.CANCEL.get(user):
+   """Save where this forward is, so it can continue after a bot restart."""
+   tid = sts.id
+   if temp.CANCEL.get(tid):
       return
    try:
       snap = dict(sts.data[sts.id])
       start = snap.pop('start', 0)
       await db.save_fwd_job(user, {
          'frwd_id': sts.id,
+         'slot': task_no(tid),
          'chat_id': m.chat.id if m else user,
          'msg_id': m.id if m else 0,
          'elapsed': (time.time() - start) if start else 0,
-         'paused': bool(temp.PAUSE.get(user)),
+         'paused': bool(temp.PAUSE.get(tid)),
          'sts': snap})
    except Exception as e:
       logger.error(f"Could not save forward progress: {e}")
@@ -627,19 +754,16 @@ class BotApiMessage:
       return None
 
 
-CANCEL_MARKUP = InlineKeyboardMarkup([[InlineKeyboardButton('✖️ Cᴀɴᴄᴇʟ ✖️', 'terminate_frwd')]])
-
-
 _LAST_LOG = {}
 _CAPTION_WARNED = set()
 
 def log_progress(user, sts, delay):
    """One line in the log about the running forward (at most one per minute)."""
-   if time.time() - _LAST_LOG.get(user, 0) < 60:
+   if time.time() - _LAST_LOG.get(sts.id, 0) < 60:
       return
-   _LAST_LOG[user] = time.time()
+   _LAST_LOG[sts.id] = time.time()
    total = float(sts.get('total') or 1)
-   logger.info(f"[forward {user}] {min(float(sts.get('fetched')) * 100 / total, 100):.1f}% | message {sts.get('fetched')} of {sts.get('limit')} | "
+   logger.info(f"[forward {user}/T{task_no(sts.id)}] {min(float(sts.get('fetched')) * 100 / total, 100):.1f}% | message {sts.get('fetched')} of {sts.get('limit')} | "
                f"sent {sts.get('total_files')} | filtered {sts.get('filtered')} | failed/deleted {sts.get('deleted')} | delay {delay}s")
 
 STALL_SECONDS = 300   # a forward that shows no sign of life for this long is stopped and started again from its saved position
@@ -654,26 +778,25 @@ async def count_forwarded(user, count):
 async def run_guarded(user, frwd_id, m, resumed=False):
    """run_forward + a stall guard: if the forward hangs (network stuck, nothing happens) it is cancelled
    and handed back to run_with_retry, which starts it again from the saved position."""
-   temp.BEAT[user] = time.time()
+   temp.BEAT[frwd_id] = time.time()
    task = asyncio.create_task(run_forward(user, frwd_id, m, resumed=resumed))
    try:
       while True:
          done, _ = await asyncio.wait({task}, timeout=min(30, STALL_SECONDS))
          if done:
             return task.result()
-         idle = time.time() - temp.BEAT.get(user, time.time())
-         if idle > STALL_SECONDS and not temp.PAUSE.get(user) and not temp.SHUTTING_DOWN:
-            logger.error(f"Forward of user {user} made no progress for {int(idle)} s - starting it again")
+         idle = time.time() - temp.BEAT.get(frwd_id, time.time())
+         if idle > STALL_SECONDS and not temp.PAUSE.get(frwd_id) and not temp.SHUTTING_DOWN:
+            logger.error(f"Forward {user}/T{task_no(frwd_id)} made no progress for {int(idle)} s - starting it again")
             task.cancel()
             await asyncio.wait({task}, timeout=15)
             to = STS(frwd_id).get('TO') if STS(frwd_id).verify() else None
             try:
-               await asyncio.wait_for(stop(temp.CLIENTS.get(user), user, keep_job=True), 30)
+               await asyncio.wait_for(stop(temp.CLIENTS.get(user), user, frwd_id, keep_job=True), 30)
             except Exception:
                pass
-            temp.lock[user] = False
-            if to in temp.IS_FRWD_CHAT:
-               temp.IS_FRWD_CHAT.remove(to)
+            temp.lock[frwd_id] = False
+            _free_target(to)
             return f"⚠️ The forward was stuck for {int(idle // 60)} minutes (no answer from Telegram)."
    except asyncio.CancelledError:
       task.cancel()
@@ -688,17 +811,17 @@ async def run_with_retry(user, frwd_id, m, resumed=False):
       res = await run_guarded(user, frwd_id, m, resumed=resumed)
       if not isinstance(res, str):
          return
-      if temp.SHUTTING_DOWN or temp.CANCEL.get(user) or not await db.get_fwd_job(user):
+      if temp.SHUTTING_DOWN or temp.CANCEL.get(frwd_id) or not await db.get_fwd_job_id(frwd_id):
          return
-      logger.warning(f"Forward of user {user} failed, trying again in {delay}s: {res}")
-      await msg_edit(m, f"{res}\n\n♻️ Trying again in {delay} seconds. Press Cancel to stop.", CANCEL_MARKUP, True)
+      logger.warning(f"Forward {user}/T{task_no(frwd_id)} failed, trying again in {delay}s: {res}")
+      await msg_edit(m, f"{res}\n\n♻️ Trying again in {delay} seconds. Press Cancel to stop.", cancel_markup(frwd_id), True)
       for _ in range(delay):
          await asyncio.sleep(1)
-         if temp.CANCEL.get(user) or temp.SHUTTING_DOWN:
+         if temp.CANCEL.get(frwd_id) or temp.SHUTTING_DOWN:
             break
-      if temp.CANCEL.get(user) or temp.SHUTTING_DOWN:
+      if temp.CANCEL.get(frwd_id) or temp.SHUTTING_DOWN:
          return
-      job = await db.get_fwd_job(user)
+      job = await db.get_fwd_job_id(frwd_id)
       if not job:
          return
       STS(frwd_id).restore(job)   # go back to the last saved position
@@ -710,17 +833,17 @@ async def run_with_retry(user, frwd_id, m, resumed=False):
 async def _resume_one(bot, job):
    user, frwd_id = job['user_id'], job['frwd_id']
    try:
-      if temp.CANCEL.get(user) or not await db.get_fwd_job(user):
+      if temp.CANCEL.get(frwd_id) or not await db.get_fwd_job_id(frwd_id):
          return   # the user stopped it in the meantime
       if job.get('chat_id') and job.get('msg_id'):
          m = BotApiMessage(job['chat_id'], job['msg_id'])
       else:
          m = await BotApiMessage.send(user, "♻️ Rᴇꜱᴜᴍɪɴɢ ʏᴏᴜʀ ꜰᴏʀᴡᴀʀᴅ...")
       STS(frwd_id).restore(job)
-      temp.PAUSE[user] = bool(job.get('paused'))
+      temp.PAUSE[frwd_id] = bool(job.get('paused'))
       await run_with_retry(user, frwd_id, m, resumed=True)
    except Exception as e:
-      logger.error(f"Could not resume forward of {user}: {e}")
+      logger.error(f"Could not resume forward {frwd_id} of {user}: {e}")
 
 
 async def resume_forwards(bot):
@@ -732,8 +855,10 @@ async def resume_forwards(bot):
       logger.error(f"Could not read saved forwards: {e}")
       return
    for job in jobs:
-      logger.info(f"Resuming forward of user {job.get('user_id')} from message {job.get('sts', {}).get('fetched')}")
-      asyncio.create_task(_resume_one(bot, job))
+      if not job.get('frwd_id') or not job.get('user_id'):
+         continue
+      logger.info(f"Resuming forward {job['frwd_id']} of user {job['user_id']} from message {job.get('sts', {}).get('fetched')}")
+      start_task(job['user_id'], job['frwd_id'], _resume_one(bot, job), slot=job.get('slot'))
       await asyncio.sleep(3)
 
 
@@ -927,16 +1052,16 @@ def retry_btn(id):
 
 
 
-@Client.on_callback_query(filters.regex(r'^terminate_frwd$'))
+@Client.on_callback_query(filters.regex(r'^terminate_frwd(#.*)?$'))
 async def terminate_frwding(bot, m):
-    user_id = m.from_user.id 
-    temp.lock[user_id] = False
-    temp.CANCEL[user_id] = True 
-    temp.PAUSE[user_id] = False
-    await db.del_fwd_job(user_id)   # user stopped it -> do not continue after a restart
-    await m.answer("Forwarding Cancelled !", show_alert=True)
+    tid = button_tid(m)
+    if not tid:
+        return await m.answer(NOT_RUNNING, show_alert=True)
+    temp.CANCEL[tid] = True 
+    temp.PAUSE[tid] = False
+    await db.del_fwd_job_id(tid)   # user stopped it -> do not continue after a restart
+    await m.answer(f"Task {task_no(tid)} : Forwarding Cancelled !", show_alert=True)
           
-
 
 
 @Client.on_callback_query(filters.regex(r'^fwrdstatus'))
