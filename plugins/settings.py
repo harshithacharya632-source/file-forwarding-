@@ -1,4 +1,5 @@
 import asyncio 
+import html
 from database import db
 from config import Config
 from translation import Translation
@@ -289,8 +290,37 @@ async def settings_query(bot, query):
       
   elif type=="filters":
      await query.message.edit_text(
-        "<b><u>Custom Filters</u></b>\n\nConfigure The Type Of Messages Which You Want Forward\n\n🎬 HDTC / 📀 PreDVD : ✅ = forward those files, ❌ = skip them",
+        "<b><u>Custom Filters</u></b>\n\nConfigure The Type Of Messages Which You Want Forward\n\n🎬 HDTC / 📀 PreDVD : ✅ = forward those files, ❌ = skip them\n📥 HDTC Dump : HDTC & PreDVD files go to a separate channel",
         reply_markup=await filters_buttons(user_id))
+
+  elif type=="hdtcdump":
+     text, markup = await hdtc_dump_page(user_id)
+     await query.message.edit_text(text, reply_markup=markup)
+
+  elif type=="addhdtcdump":
+     await query.message.delete()
+     back = InlineKeyboardMarkup([[InlineKeyboardButton('⇇ Bᴀᴄᴋ', callback_data="settings#hdtcdump")]])
+     try:
+         text = await bot.send_message(user_id, "<b><u>Sᴇᴛ HDTC Dᴜᴍᴩ Cʜᴀɴɴᴇʟ</u></b>\n\nFᴏʀᴡᴀʀᴅ A Mᴇꜱꜱᴀɢᴇ Fʀᴏᴍ Yᴏᴜʀ HDTC Dᴜᴍᴩ Cʜᴀɴɴᴇʟ\n/cancel - To Cancel This Process")
+         chat_ids = await bot.listen(chat_id=user_id, timeout=300)
+         if chat_ids.text=="/cancel":
+            await chat_ids.delete()
+            return await text.edit_text("Pʀᴏᴄᴇꜱꜱ Cᴀɴᴄᴇʟʟᴇᴅ !", reply_markup=back)
+         chat = getattr(chat_ids, 'forward_from_chat', None)
+         if not chat_ids.forward_date or not chat:
+            await chat_ids.delete()
+            return await text.edit_text("Tʜɪꜱ Iꜱ Nᴏᴛ A Fᴏʀᴡᴀʀᴅᴇᴅ Mᴇꜱꜱᴀɢᴇ Fʀᴏᴍ A Cʜᴀɴɴᴇʟ!", reply_markup=back)
+         await update_configs(user_id, 'hdtc_dump', {'chat_id': chat.id, 'title': chat.title})
+         await chat_ids.delete()
+         await text.edit_text("Sᴜᴄᴄᴇꜱꜱꜰᴜʟʏ Uᴩᴅᴀᴛᴇᴅ ✓\n\nMᴀᴋᴇ Sᴜʀᴇ Yᴏᴜʀ Bᴏᴛ / UꜱᴇʀBᴏᴛ Iꜱ Aᴅᴍɪɴ Iɴ Tʜɪꜱ Cʜᴀɴɴᴇʟ.", reply_markup=back)
+     except asyncio.exceptions.TimeoutError:
+         await text.edit_text('Pʀᴏᴄᴇꜱꜱ Hᴀꜱ Bᴇᴇɴ Cᴀɴᴄᴇʟʟᴇᴅ Aᴜᴛᴏᴍᴀᴛɪᴄᴀʟʟʏ Dᴜᴇ Tᴏ Nᴏ Rᴇꜱᴩᴏɴꜱᴇ!', reply_markup=back)
+
+  elif type=="removehdtcdump":
+     await update_configs(user_id, 'hdtc_dump', None)
+     await query.message.edit_text(
+        "Sᴜᴄᴄᴇꜱꜱꜰᴜʟʏ Uᴩᴅᴀᴛᴇᴅ ✓",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('⇇ Bᴀᴄᴋ', callback_data="settings#hdtcdump")]]))
   
   elif type=="nextfilters":
      await query.edit_message_reply_markup( 
@@ -513,9 +543,29 @@ def size_button(size):
      ]]
   return InlineKeyboardMarkup(buttons)
        
+async def hdtc_dump_page(user_id):
+  """Text and buttons of the page where the user sets the HDTC dump channel."""
+  dump = (await get_configs(user_id)).get('hdtc_dump') or {}
+  if dump.get('chat_id'):
+     now = f"<code>{html.escape(str(dump.get('title') or dump['chat_id']))}</code> (<code>{dump['chat_id']}</code>)"
+     buttons = [[InlineKeyboardButton('✏️ Cʜᴀɴɢᴇ Cʜᴀɴɴᴇʟ', callback_data='settings#addhdtcdump'),
+                 InlineKeyboardButton('⛒ Rᴇᴍᴏᴠᴇ ⛒', callback_data='settings#removehdtcdump')]]
+  else:
+     now = "<b>Nᴏᴛ Sᴇᴛ</b>"
+     buttons = [[InlineKeyboardButton('⨁ Aᴅᴅ Dᴜᴍᴩ Cʜᴀɴɴᴇʟ ⨁', callback_data='settings#addhdtcdump')]]
+  buttons.append([InlineKeyboardButton('⇇ Bᴀᴄᴋ', callback_data='settings#filters')])
+  text = ("<b><u>📥 HDTC / PʀᴇDVD Dᴜᴍᴩ Cʜᴀɴɴᴇʟ</u></b>\n\n"
+          "HDTC and PreDVD files are sent to this channel instead of your normal target channel. All other files go to the target channel as usual.\n\n"
+          f"<b>Dᴜᴍᴩ Cʜᴀɴɴᴇʟ :</b> {now}\n\n"
+          "° Your Bot / Userbot must be admin in the dump channel\n"
+          "° Keep 🎬 HDTC Files / 📀 PreDVD Files ✅ in Filters. A type that is ❌ is skipped and is not sent to the dump channel")
+  return text, InlineKeyboardMarkup(buttons)
+
 async def filters_buttons(user_id):
   filter = await get_configs(user_id)
   filters = filter['filters']
+  dump = filter.get('hdtc_dump') or {}
+  dump_label = str(dump.get('title') or 'Set')[:20] if dump.get('chat_id') else 'Nᴏᴛ Sᴇᴛ'
   buttons = [[
        InlineKeyboardButton('🏷️ Fᴏʀᴡᴀʀᴅ Tᴀɢ',
                     callback_data=f'settings_#updatefilter-forward_tag-{filter["forward_tag"]}'),
@@ -571,6 +621,9 @@ async def filters_buttons(user_id):
                     callback_data=f'settings_#updatefilter-predvd-{filter.get("predvd", True)}'),
        InlineKeyboardButton('✅' if filter.get('predvd', True) else '❌',
                     callback_data=f'settings#updatefilter-predvd-{filter.get("predvd", True)}')
+       ],[
+       InlineKeyboardButton(f'📥 HDTC Dᴜᴍᴩ : {dump_label}',
+                    callback_data='settings#hdtcdump')
        ],[
        InlineKeyboardButton('▶️ Sᴋɪᴩ Dᴜᴩʟɪᴄᴀᴛᴇ',
                     callback_data=f'settings_#updatefilter-duplicate-{filter["duplicate"]}'),
