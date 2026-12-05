@@ -198,6 +198,20 @@ async def run_forward(user, frwd_id, m, resumed=False):
           return text   # tried again by run_with_retry
        await msg_edit(m, text, retry_btn(frwd_id), True)
        return await stop(client, user, tid)
+    dump = (cfg.get('hdtc_dump') or {}).get('chat_id')
+    if dump and dump != i.TO:
+       try:
+          k = await client.send_message(dump, "Tᴇꜱᴛɪɴɢ......")
+          await k.delete()
+       except Exception as e:
+          logger.error(f"[forward {tag}] cannot post in the HDTC dump channel {dump}: {e!r}")
+          text = (f"Please Make Your [UserBot / Bot](t.me/{_bot['username']}) Admin In Your HDTC Dump Channel With Full Permissions "
+                  f"(Or Remove It In /settings > Filters > HDTC Dump)")
+          if resumed:
+             await stop(client, user, tid, keep_job=True)
+             return text   # tried again by run_with_retry
+          await msg_edit(m, text, retry_btn(frwd_id), True)
+          return await stop(client, user, tid)
     temp.forwardings += 1
     await db.add_frwd(user, tid)
     await send(client, user, "♻️ Fᴏʀᴡᴀʀᴅɪɴɢ Rᴇꜱᴜᴍᴇᴅ ᴀꜰᴛᴇʀ ʀᴇꜱᴛᴀʀᴛ" if resumed else "Fᴏʀᴡᴀʀᴅɪɴɢ Sᴛᴀʀᴛᴇᴅ 🗝️")
@@ -255,6 +269,16 @@ async def run_forward(user, frwd_id, m, resumed=False):
                 if blocked_quality(message, cfg) or settings_filtered(message, cfg, disabled):          # HDTC / PreDVD switched off -> skip this file
                    sts.add('filtered')
                    continue
+                dump_to = dump_chat(message, cfg)       # HDTC / PreDVD file + a dump channel is set -> it goes there
+                if forward_tag and dump_to:
+                   await forward(client, [message.id], m, sts, protect, to=dump_to)   # at once, not in the batch of the other files
+                   sts.add('total_files')
+                   _add_dumped(sts)
+                   await count_forwarded(user, 1)
+                   await save_progress(user, m, sts)
+                   temp.BEAT[tid] = time.time()
+                   await pacer.wait(lambda secs: edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', secs, sts))
+                   continue
                 if forward_tag:
                    MSG.append(message.id)
                    notcompleted = len(MSG)
@@ -270,8 +294,10 @@ async def run_forward(user, frwd_id, m, resumed=False):
                 else:
                    new_caption = custom_caption(message, caption)
                    details = {"msg_id": message.id, "media": media(message), "caption": new_caption, 'button': button, "protect": protect}
-                   if await copy(client, details, m, sts):      # False = the file could not be sent (counted as Deleted)
+                   if await copy(client, details, m, sts, dump_to):      # False = the file could not be sent (counted as Deleted)
                       sts.add('total_files')
+                      if dump_to:
+                         _add_dumped(sts)
                       await count_forwarded(user, 1)
                    temp.BEAT[tid] = time.time()
                    await pacer.wait(lambda secs: edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', secs, sts))
@@ -288,11 +314,13 @@ async def run_forward(user, frwd_id, m, resumed=False):
         await edit(m, 'Completed', "completed", sts) 
         await stop(client, user, tid)
             
-async def copy(bot, msg, m, sts):
+async def copy(bot, msg, m, sts, to=None):
+   """Sends one file to the target chat (or to `to`: the HDTC dump channel)."""
+   to = to or sts.get('TO')
    try:                                  
      if msg.get("media") and msg.get("caption"):
         await bot.send_cached_media(
-              chat_id=sts.get('TO'),
+              chat_id=to,
               file_id=msg.get("media"),
               caption=msg.get("caption"),
               parse_mode=enums.ParseMode.HTML,
@@ -300,7 +328,7 @@ async def copy(bot, msg, m, sts):
               protect_content=msg.get("protect"))
      else:
         await bot.copy_message(
-              chat_id=sts.get('TO'),
+              chat_id=to,
               from_chat_id=sts.get('FROM'),    
               caption=msg.get("caption"),
               message_id=msg.get("msg_id"),
@@ -317,18 +345,18 @@ async def copy(bot, msg, m, sts):
      await edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', e.value, sts)
      await asyncio.sleep(e.value + 1)
      await edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', 10, sts)
-     return await copy(bot, msg, m, sts)
+     return await copy(bot, msg, m, sts, to)
    except Exception as e:
      if temp.SHUTTING_DOWN:
         raise   # bot is restarting: don't count this message as lost, it is redone after the restart
-     logger.error(f"[forward {_uid(sts)}] could not send message {msg.get('msg_id')} to {sts.get('TO')}: {type(e).__name__}: {e}")
+     logger.error(f"[forward {_uid(sts)}] could not send message {msg.get('msg_id')} to {to}: {type(e).__name__}: {e}")
      sts.add('deleted')
      return False
         
-async def forward(bot, msg, m, sts, protect):
+async def forward(bot, msg, m, sts, protect, to=None):
    try:                             
      await bot.forward_messages(
-           chat_id=sts.get('TO'),
+           chat_id=to or sts.get('TO'),
            from_chat_id=sts.get('FROM'), 
            protect_content=protect,
            message_ids=msg)
@@ -338,7 +366,7 @@ async def forward(bot, msg, m, sts, protect):
      await edit(m, 'Progressing', e.value, sts)
      await asyncio.sleep(e.value)
      await edit(m, 'Progressing', 10, sts)
-     await forward(bot, msg, m, sts, protect)
+     await forward(bot, msg, m, sts, protect, to)
 
 PROGRESS = """
 📈 Pᴇʀᴄᴇɴᴛᴀɢᴇ : {0} %
@@ -376,6 +404,8 @@ def _decorate(sts, text):
       info += f"<b>📤 Fʀᴏᴍ :</b> <code>{_html.escape(str(d['from_title']))}</code>\n"
    if d.get('to_title'):
       info += f"<b>📥 Tᴏ :</b> <code>{_html.escape(str(d['to_title']))}</code>\n"
+   if d.get('dumped'):
+      info += f"<b>🎬 HDTC / PreDVD Dᴜᴍᴩ :</b> <code>{d['dumped']}</code>\n"
    if info:
       head, _, rest = text.partition("\n")
       text = head + "\n" + info + rest
@@ -616,6 +646,28 @@ def blocked_quality(msg, cfg):
    text = ' '.join(x for x in (getattr(obj, 'file_name', None), str(msg.caption) if msg.caption else None) if x)
    text = re.sub(r'[\W_]+', ' ', text.lower())
    return any(_QUALITY[k].search(text) for k in off)
+
+def quality_of(msg):
+   """'hdtc' / 'predvd' if the file name or caption says so, else None."""
+   if not getattr(msg, 'media', None):
+      return None
+   obj = getattr(msg, msg.media.value, None)
+   text = ' '.join(x for x in (getattr(obj, 'file_name', None), str(msg.caption) if msg.caption else None) if x)
+   text = re.sub(r'[\W_]+', ' ', text.lower())
+   for kind, pattern in _QUALITY.items():
+      if pattern.search(text):
+         return kind
+   return None
+
+def dump_chat(msg, cfg):
+   """Chat id of the user's HDTC dump channel (from /settings > Filters) if this file is HDTC / PreDVD
+   and such a channel is set. None = the file goes to the normal target chat."""
+   dump = (cfg.get('hdtc_dump') or {}).get('chat_id')
+   return dump if dump and quality_of(msg) else None
+
+def _add_dumped(sts):
+   d = sts.data[sts.id]
+   d['dumped'] = int(d.get('dumped') or 0) + 1      # shown in the status as "HDTC / PreDVD Dump"
 
 def pick_delay(cfg, is_bot):
    """Seconds to wait between two files: the user's setting, or the default (1 s bot / 10 s userbot)."""
