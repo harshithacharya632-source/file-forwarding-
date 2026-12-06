@@ -19,6 +19,9 @@ It works with a normal bot or with your own user account (userbot), so it can al
 - Delay between files (`/settings` > Extra Settings > Delay), to avoid Telegram flood waits
 - Up to **3 forwards at the same time** (Task 1, Task 2, Task 3), each with its own status message, Pause and Cancel
 - `/show` shows all your running forwards at any time (only the running tasks are listed)
+- `/mystats` shows your own statistics: files forwarded today / 7 days / all time, tasks, speed, flood waits
+- `/continue` starts a stopped task again from the message where it stopped
+- **Video cover**: every user can set a cover image for the videos he forwards (`/settings` > Video Cover)
 - New users must be approved by the owner before they can use the bot
 
 ## Commands
@@ -63,6 +66,8 @@ autolist - Show running auto forwards
 autostop - Stop an auto forward
 show - Show your running forwards (Task 1, 2, 3)
 status - Same as /show
+mystats - Your statistics
+continue - Continue a stopped task
 unequify - Delete duplicate files in a channel
 settings - Change your settings
 reset - Reset your settings
@@ -127,6 +132,44 @@ Good to know:
 - The two buttons above still count: if **HDTC Files** is ❌ those files are skipped, they are not sent to the dump channel. Keep them ✅ to get them in the dump channel.
 - It works for `/forward` (also with Forward Tag) and `/autoforward`, and the filters are read again while a forward is running.
 - The status message of a task shows its source, its target and, if it has a dump channel, how many files went there (`HDTC / PreDVD Dump`).
+
+## My stats (`/mystats`)
+
+Every user gets his own page (also in `/settings` > My Stats):
+
+- **My setup**: bots, userbots, target chats, video cover
+- **Forwarded**: files forwarded today, in the last 7 days and all time (the day changes at midnight of `TIMEZONE`, default `Asia/Kolkata`)
+- **My tasks**: tasks (completed 🎉, stopped 🛑 by Cancel, failed ❌), tasks running now, total run time, average speed (files per minute), duplicates skipped, filtered out, deleted / empty messages, duplicates deleted by `/unequify`, and FloodWaits (how many and how long the bot had to wait)
+
+Running tasks are counted in the sums too, so a task that runs for days shows up at once. **Refresh** reads the numbers again.
+
+## Continue a stopped task (`/continue`)
+
+When a task ends by **Cancel** (or fails before it is finished) the bot remembers where it stopped.
+
+- The cancelled message gets a **Continue Last Task** button.
+- `/continue` (also a button in `/mystats`) lists the last stopped tasks with their position. A button starts a new task of the same source and target chat from the next message, so nothing is sent twice and nothing is missing.
+- When you start `/forward` for a chat that has a stopped task, the bot tells you at which message it stopped.
+- A task continues once. It starts like every forward (Task number, filters of that task, limit of 3 tasks).
+
+## Video cover
+
+`/settings` > **Video Cover** > **Add Cover**: send an image. From then on every video that is forwarded in copy mode (`/forward`, `/autoforward`) gets this image as its cover.
+
+- The video is not downloaded or uploaded again, the file that is already on Telegram is sent with the cover, so the speed stays the same.
+- Only files sent as **video** get a cover, not videos sent as a file / document. **Forward Tag** keeps the original cover.
+- The cover can be switched off for one task: `/settings` > Filters > Task N > Video Cover.
+- If Telegram does not accept the cover the video is sent the normal way, so no file is lost. After 3 refusals in a row the cover is not tried again in that run (see the log).
+
+## Speed
+
+The forward does less work between two files:
+
+- The delay between files (`/settings` > Delay) is the time between two files. The time the send itself took counts as waiting, so a 1 s delay now means one file per second, not one second after every send.
+- The position of a forward is written to the database at most every `SAVE_EVERY` (3) seconds, and at once when the forward is paused, stopped, has an error or the bot restarts. The count of forwarded files is written in groups.
+- With **Forward Tag** the files are forwarded in groups of 100 and the last files at the end (before, each of the last 100 files waited 10 seconds).
+
+The break after every `FILES_BEFORE_BREAK` (30) files for `BREAK_SECONDS` (30) is unchanged, because it keeps the bot under Telegram's flood limit. Both numbers are at the top of the speed section in `plugins/regix.py`.
 
 ## Delay
 
@@ -193,7 +236,8 @@ File Size : 1.85GB
 ```
 
 - The file name is shown once.
-- `Lang` is taken from a language name in the file name. If there is none, the Lang line is left out.
+- `Lang` is taken from the language names in the file name **and** in the caption (all of them, each once, for example `Tamil, Hindi`). If there is none, the Lang line is left out.
+- Duration and size are the ones Telegram knows about the file. If Telegram does not know them (for example a video sent as a document), they are read from the caption (`Duration : 2h 15m`, `Runtime: 135 min`, `Size : 1.4 GB`) or from the file name (`Movie.2h15m.700MB.mkv`).
 - Links and @tags are removed.
 
 You can set your own caption in `/settings` > Custom Caption. Available fillings:
