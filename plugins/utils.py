@@ -1,6 +1,7 @@
 import time as tm
 from database import db 
 from .test import parse_buttons
+from .taskcfg import get_task_cfg, disabled_types
 
 STATUS = {}
 
@@ -43,10 +44,12 @@ class STS:
        by = 1 if int(by) == 0 else by 
        return int(no) / by 
     
-    async def get_data(self, user_id):
+    async def get_data(self, user_id, slot=None):
+        """slot = task number: the filters of that task are used (None = the default settings)."""
         bot = await db.get_bot(user_id)
-        k, filters = self, await db.get_filters(user_id)
-        size, configs = None, await db.get_configs(user_id)
+        configs = await get_task_cfg(user_id, slot)
+        k, filters = self, disabled_types(configs)
+        size = None
         if configs['duplicate']:
            duplicate = [configs['db_uri'], self.TO]
         else:
