@@ -116,7 +116,10 @@ async def run(bot, message):
     except Exception as e:
         logger.error(f"[forward {message.from_user.id}] could not read the source chat: {e!r}")
         return await message.reply(f'Errors - {e}')
-    skipno = await bot.ask(message.chat.id, Translation.SKIP_MSG)
+    last = await db.last_task_for_source(user_id, chat_id)
+    hint = (f"\n\n↪️ <b>Lᴀꜱᴛ Tᴀꜱᴋ :</b> This chat was stopped at message <code>{last['fetched']}</code> (of {last['total']}). "
+            f"Send <code>{last['fetched']}</code> to continue from there. (or /continue)") if last else ""
+    skipno = await bot.ask(message.chat.id, Translation.SKIP_MSG + hint)
     if skipno.text.startswith('/'):
         await message.reply(Translation.CANCEL)
         return
