@@ -111,6 +111,10 @@ async def unequify(client, message):
      for msg_id in range(1, last_msg_id + 1):
          if temp.CANCEL.get(user_id) == True:
              await sts.edit(Translation.DUPLICATE_TEXT.format(total, deleted, "Cᴀɴᴄᴇʟʟᴇᴅ"), reply_markup=COMPLETED_BTN)
+             try:
+                 await db.add_unequify_record(user_id, deleted)
+             except Exception:
+                 pass
              return await bot.stop()
          await asyncio.sleep(0.8)
          try:
@@ -150,5 +154,9 @@ async def unequify(client, message):
        await sts.edit(f"**Error**\n\n`{e}`")
        return await bot.stop()
    temp.lock[user_id] = False
+   try:
+       await db.add_unequify_record(user_id, deleted)
+   except Exception:
+       pass
    await sts.edit(Translation.DUPLICATE_TEXT.format(total, deleted, "Cᴏᴍᴩʟᴇᴛᴇᴅ"), reply_markup=COMPLETED_BTN)
    await bot.stop()
