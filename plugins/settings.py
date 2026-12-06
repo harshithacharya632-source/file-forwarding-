@@ -1,3 +1,5 @@
+import io
+import time
 import asyncio 
 import html
 from database import db
@@ -294,6 +296,44 @@ async def settings_query(bot, query):
      text, markup = await task_chooser(user_id)
      await query.message.edit_text(text, reply_markup=markup)
 
+  elif type=="cover":
+     text, markup = await cover_page(user_id)
+     await query.message.edit_text(text, reply_markup=markup)
+
+  elif type=="removecover":
+     await db.del_cover(user_id)
+     await update_configs(user_id, 'has_cover', False)
+     text, markup = await cover_page(user_id)
+     await query.message.edit_text(text, reply_markup=markup)
+
+  elif type=="addcover":
+     await query.message.delete()
+     back = InlineKeyboardMarkup([[InlineKeyboardButton('⇇ Bᴀᴄᴋ', callback_data="settings#cover")]])
+     try:
+         ask = await bot.send_message(user_id, "<b><u>Sᴇᴛ Vɪᴅᴇᴏ Cᴏᴠᴇʀ</u></b>\n\nSend the image you want as cover of your videos (send it as a photo).\n/cancel - To Cancel This Process")
+         msg = await bot.listen(chat_id=user_id, timeout=300)
+         if msg.text=="/cancel":
+            await msg.delete()
+            return await ask.edit_text("Pʀᴏᴄᴇꜱꜱ Cᴀɴᴄᴇʟʟᴇᴅ !", reply_markup=back)
+         doc = msg.document if (msg.document and str(msg.document.mime_type or '').startswith('image/')) else None
+         if not msg.photo and not doc:
+            await msg.delete()
+            return await ask.edit_text("This is not an image. Send the cover as a photo.", reply_markup=back)
+         if (doc.file_size if doc else 0) > 10 * 1024 * 1024:
+            await msg.delete()
+            return await ask.edit_text("The image is too big (more than 10 MB).", reply_markup=back)
+         data = await bot.download_media(msg, in_memory=True)
+         data = data.getvalue() if hasattr(data, 'getvalue') else None
+         if not data:
+            return await ask.edit_text("Could not read the image. Try again.", reply_markup=back)
+         await db.set_cover(user_id, data)
+         await update_configs(user_id, 'has_cover', True)
+         await update_configs(user_id, 'cover_ver', int(time.time()))
+         await msg.delete()
+         await ask.edit_text(f"Sᴜᴄᴄᴇꜱꜱꜰᴜʟʏ Sᴀᴠᴇᴅ ✓  ({len(data) // 1024} KB)\n\nYour videos are forwarded with this cover.", reply_markup=back)
+     except asyncio.exceptions.TimeoutError:
+         await ask.edit_text('Pʀᴏᴄᴇꜱꜱ Hᴀꜱ Bᴇᴇɴ Cᴀɴᴄᴇʟʟᴇᴅ Aᴜᴛᴏᴍᴀᴛɪᴄᴀʟʟʏ Dᴜᴇ Tᴏ Nᴏ Rᴇꜱᴩᴏɴꜱᴇ!', reply_markup=back)
+
   elif type=="defaultfilters":
      await query.message.edit_text(DEFAULT_TEXT, reply_markup=await filters_buttons(user_id))
 
@@ -480,6 +520,11 @@ def main_buttons():
        InlineKeyboardButton('Bᴜᴛᴛᴏɴ ⚹',
                     callback_data=f'settings#button')
        ],[
+       InlineKeyboardButton('🖼 Vɪᴅᴇᴏ Cᴏᴠᴇʀ',
+                    callback_data='settings#cover'),
+       InlineKeyboardButton('Mʏ Sᴛᴀᴛꜱ 📈',
+                    callback_data='mystats')
+       ],[
        InlineKeyboardButton('⛭ Exᴛʀꜱ Sᴇᴛᴛɪɴɢꜱ ⛭',
                     callback_data='settings#nextfilters')
        ],[      
@@ -570,6 +615,22 @@ DEFAULT_TEXT = ("<b><u>Dᴇꜰᴀᴜʟᴛ Fɪʟᴛᴇʀꜱ</u></b>\n\n"
                 "🎬 HDTC / 📀 PreDVD : ✅ = forward those files, ❌ = skip them\n"
                 "📥 HDTC Dump : HDTC & PreDVD files go to a separate channel")
 
+async def cover_page(user_id):
+  """/settings > Video Cover: add, change or remove the cover image."""
+  cfg = await get_configs(user_id)
+  has = bool(cfg.get('has_cover'))
+  buttons = [[InlineKeyboardButton('✏️ Cʜᴀɴɢᴇ Cᴏᴠᴇʀ' if has else '⨁ Aᴅᴅ Cᴏᴠᴇʀ ⨁', callback_data='settings#addcover')]]
+  if has:
+     buttons[0].append(InlineKeyboardButton('⛒ Rᴇᴍᴏᴠᴇ ⛒', callback_data='settings#removecover'))
+  buttons.append([InlineKeyboardButton('⇇ Bᴀᴄᴋ', callback_data='settings#main')])
+  text = ("<b><u>🖼 Vɪᴅᴇᴏ Cᴏᴠᴇʀ</u></b>\n\n"
+          "Every video that is forwarded gets your cover image. The video is not downloaded again, so the speed stays the same.\n\n"
+          f"<b>Cᴏᴠᴇʀ :</b> {'✅ Set' if has else '❌ Not Set'}\n\n"
+          "° It works for /forward (copy mode) and /autoforward. With Forward Tag the original cover stays\n"
+          "° Only files sent as video get a cover, not videos sent as a file / document\n"
+          "° Switch it off for one task in Filters > Task > Video Cover")
+  return text, InlineKeyboardMarkup(buttons)
+
 def dump_cb(action, slot):
   """Callback of the HDTC dump pages: with _N for Task N, without for the default settings."""
   return f'settings#{action}_{slot}' if slot else f'settings#{action}'
@@ -652,6 +713,7 @@ async def filters_buttons(user_id, slot=None):
      row('🎬 HDTC Fɪʟᴇꜱ', 'hdtc', bool(filter.get('hdtc', True))),
      row('📀 PʀᴇDVD Fɪʟᴇꜱ', 'predvd', bool(filter.get('predvd', True))),
      [InlineKeyboardButton(f'📥 HDTC Dᴜᴍᴩ : {dump_label}', callback_data=dump_cb('hdtcdump', slot))],
+     row('🖼 Vɪᴅᴇᴏ Cᴏᴠᴇʀ', 'cover', bool(filter.get('cover', True))),
      row('▶️ Sᴋɪᴩ Dᴜᴩʟɪᴄᴀᴛᴇ', 'duplicate', bool(filter.get('duplicate', True))),
   ]
   if slot:
