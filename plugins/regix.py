@@ -10,6 +10,7 @@ import logging
 import aiohttp
 import types as _types
 from .utils import STS, STATUS
+from .taskcfg import get_task_cfg, disabled_types
 from database import db 
 from .test import CLIENT , start_clone_bot
 from config import Config, temp
@@ -46,10 +47,15 @@ def user_tids(user):
 def task_no(tid):
     return _SLOT.get(tid)
 
+def next_slot(user):
+    """The task number the next forward of this user gets."""
+    used = {_SLOT.get(t) for t in user_tids(user)}
+    return next(n for n in itertools.count(1) if n not in used)
+
 def take_slot(user, tid, prefer=None):
     """Give this forward the lowest free task number of the user (or the number it had before a restart)."""
     used = {_SLOT.get(t) for t in user_tids(user)}
-    n = prefer if (prefer and prefer not in used) else next(n for n in itertools.count(1) if n not in used)
+    n = prefer if (prefer and prefer not in used) else next_slot(user)
     _OWNER[tid] = user
     _SLOT[tid] = n
     return n
@@ -163,8 +169,9 @@ async def run_forward(user, frwd_id, m, resumed=False):
     tid = frwd_id          # everything of this forward (pause, cancel, saved progress ...) belongs to the forward id
     tag = f"{user}/T{task_no(tid)}"
     i = sts.get(full=True)
-    _bot, caption, forward_tag, data, protect, button = await sts.get_data(user)
-    cfg = await db.get_configs(user)
+    slot = task_no(tid)    # Task 1 / 2 / 3: the filters of this task are used (/settings > Filters)
+    _bot, caption, forward_tag, data, protect, button = await sts.get_data(user, slot)
+    cfg = await get_task_cfg(user, slot)
     if not _bot:
       if resumed:
          await db.del_fwd_job_id(tid)   # no bot any more: nothing to continue with
@@ -198,6 +205,7 @@ async def run_forward(user, frwd_id, m, resumed=False):
           return text   # tried again by run_with_retry
        await msg_edit(m, text, retry_btn(frwd_id), True)
        return await stop(client, user, tid)
+    await _ensure_titles(client, sts)
     dump = (cfg.get('hdtc_dump') or {}).get('chat_id')
     if dump and dump != i.TO:
        try:
@@ -227,7 +235,8 @@ async def run_forward(user, frwd_id, m, resumed=False):
           pling=0
           pacer = Pacer(tid, sleep)
           sts.pacer = pacer
-          disabled = await db.get_filters(user)
+          disabled = disabled_types(cfg)
+          _note_dump(sts, cfg)
           await save_progress(user, m, sts)
           await edit(m, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', 10, sts)
           print(f"Starting Forwarding Process... From :{sts.get('FROM')} To: {sts.get('TO')} Totel: {sts.get('limit')} Stats : {sts.get('skip')})")
@@ -249,10 +258,11 @@ async def run_forward(user, frwd_id, m, resumed=False):
                 if temp.SHUTTING_DOWN:
                    return   # bot is stopping: the next start continues from the saved position
                 if pling %20 == 0: 
-                   cfg = await db.get_configs(user)          # settings changed meanwhile (delay, HDTC / PreDVD) apply at once
+                   cfg = await get_task_cfg(user, slot)      # settings changed meanwhile (delay, HDTC / PreDVD, dump channel) apply at once
                    sleep = pick_delay(cfg, _bot['is_bot'])
                    pacer.base = float(sleep)
-                   disabled = await db.get_filters(user)
+                   disabled = disabled_types(cfg)
+                   _note_dump(sts, cfg)
                    log_progress(user, sts, sleep)
                    await edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', 10, sts)
                 pling += 1
@@ -404,17 +414,22 @@ def _decorate(sts, text):
       info += f"<b>📤 Fʀᴏᴍ :</b> <code>{_html.escape(str(d['from_title']))}</code>\n"
    if d.get('to_title'):
       info += f"<b>📥 Tᴏ :</b> <code>{_html.escape(str(d['to_title']))}</code>\n"
-   if d.get('dumped'):
-      info += f"<b>🎬 HDTC / PreDVD Dᴜᴍᴩ :</b> <code>{d['dumped']}</code>\n"
+   if d.get('dump_title') or d.get('dumped'):
+      info += f"<b>🎬 HDTC / PreDVD Dᴜᴍᴩ :</b> <code>{int(d.get('dumped') or 0)}</code>"
+      info += (f"  →  <code>{_html.escape(str(d['dump_title']))}</code>\n" if d.get('dump_title') else "\n")
    if info:
       head, _, rest = text.partition("\n")
       text = head + "\n" + info + rest
    return text
 
+def status_label(status):
+   """10 = forwarding, a number = sleeping that many seconds, a text stays as it is."""
+   return 'Fᴏʀᴡᴀʀᴅɪɴɢ' if status == 10 else f"Sʟᴇᴇᴩɪɴɢ {status} s" if str(status).isnumeric() else status
+
 def build_status(sts, status):
    """The status text and its numbers (used by the status message and by /show)."""
    i = sts.get(full=True)
-   status = 'Fᴏʀᴡᴀʀᴅɪɴɢ' if status == 10 else f"Sʟᴇᴇᴩɪɴɢ {status} s" if str(status).isnumeric() else status
+   status = status_label(status)
    total = float(i.total) or 1.0
    percentage = "{:.0f}".format(min(float(i.fetched) * 100 / total, 100))
    diff = max(int(time.time() - i.start), 1) if i.start else 1
@@ -530,14 +545,41 @@ async def pause_resume(bot, q):
    no = task_no(tid)
    await q.answer(f"⏸ Task {no} paused. Press Resume to continue." if pausing else f"▶️ Task {no} resumed")
    if q.message.id in _SHOW_MSGS.get(user, []):          # pressed on a /show message
-      await msg_edit(q.message, build_status(sts, live_status(tid))[0], task_markup(tid))
+      it = _item_of(user, q.message.id)
+      text = _fresh(it, sts) if it else build_status(sts, live_status(tid))[0]
+      if it:
+         it['last'] = text
+      await msg_edit(q.message, text, task_markup(tid))
    else:                                                 # pressed on the progress message
       await edit(q.message, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', pause_state(tid), sts)
 
 _SHOW_MSGS = {}           # user id -> ids of the messages the last /show made (the /show itself and the answers)
 _SHOW_LOOPS = {}          # user id -> the background job that refreshes those messages
+_SHOW_ITEMS = {}          # user id -> the Task messages of the last /show
 SHOW_REFRESH_SECONDS = 10 # /show messages update themselves this often
 SHOW_REFRESH_MAX = 3600   # ... for this long (the Refresh button still works after that)
+SHOW_REFRESH_STATUS_ONLY = True   # True: only the "Current Status" line updates itself (Forwarding / Sleeping N s / Paused),
+                                  # the numbers and the ETA change when Refresh is pressed. False: everything updates itself.
+_PH = "\u2063STATUS\u2063"       # place of the status line inside a saved /show text
+
+def _render(it, sts):
+   """Text of one Task message of /show. With SHOW_REFRESH_STATUS_ONLY the numbers are the ones of the last Refresh."""
+   live = live_status(it['tid'])
+   if SHOW_REFRESH_STATUS_ONLY and it.get('tpl'):
+      return it['tpl'].replace(_PH, status_label(live))
+   it['tpl'] = build_status(sts, _PH)[0]
+   return it['tpl'].replace(_PH, status_label(live))
+
+def _fresh(it, sts):
+   """New numbers (first /show, Refresh button): save them and return the text."""
+   it['tpl'] = build_status(sts, _PH)[0]
+   return it['tpl'].replace(_PH, status_label(live_status(it['tid'])))
+
+def _item_of(user, message_id):
+   for it in _SHOW_ITEMS.get(user, []):
+      if it['msg'].id == message_id:
+         return it
+   return None
 
 async def _auto_refresh(user, items):
    """Keeps the Task messages of the last /show up to date (every SHOW_REFRESH_SECONDS)."""
@@ -556,7 +598,10 @@ async def _auto_refresh(user, items):
             try:
                if sts:
                   alive = True
-                  await msg_edit(it['msg'], build_status(sts, live_status(tid))[0], task_markup(tid))
+                  text = _render(it, sts)
+                  if text != it.get('last'):        # nothing changed -> nothing to edit
+                     await msg_edit(it['msg'], text, task_markup(tid))
+                     it['last'] = text
                elif tid in _OWNER:
                   alive = True      # between two tries (it starts again by itself): keep the last text
                else:
@@ -572,7 +617,7 @@ async def _auto_refresh(user, items):
             sts = running_sts(it['tid'])
             if sts:
                try:
-                  await msg_edit(it['msg'], build_status(sts, live_status(it['tid']))[0] + "\n\n⏹ Auto refresh stopped. Press Refresh or send /show.", task_markup(it['tid']))
+                  await msg_edit(it['msg'], _fresh(it, sts) + "\n\n⏹ Auto refresh stopped. Press Refresh or send /show.", task_markup(it['tid']))
                except Exception:
                   pass
    except asyncio.CancelledError:
@@ -585,6 +630,7 @@ async def _clear_show(bot, user, chat_id):
    loop = _SHOW_LOOPS.pop(user, None)
    if loop:
       loop.cancel()
+   _SHOW_ITEMS.pop(user, None)
    ids = _SHOW_MSGS.pop(user, [])
    if ids:
       try:
@@ -604,11 +650,14 @@ async def show_tasks(bot, message):
       sts = running_sts(tid)
       if not sts:
          continue
-      text = build_status(sts, live_status(tid))[0]
+      it = {'tid': tid, 'msg': None, 'no': task_no(tid), 'ended': False}
+      text = _fresh(it, sts)
       sent = await message.reply_text(text, reply_markup=task_markup(tid), quote=False)
       mine.append(sent.id)
-      items.append({'tid': tid, 'msg': sent, 'no': task_no(tid), 'ended': False})
+      it['msg'], it['last'] = sent, text
+      items.append(it)
    if items:
+      _SHOW_ITEMS[user] = items
       loop = asyncio.create_task(_auto_refresh(user, items))
       _SHOW_LOOPS[user] = loop
       loop.add_done_callback(lambda t: _SHOW_LOOPS.pop(user, None) if _SHOW_LOOPS.get(user) is t else None)
@@ -627,7 +676,12 @@ async def refresh_status(bot, q):
    sts = running_sts(tid)
    if not sts:
       return await q.answer(NOT_RUNNING, show_alert=True)
-   text = build_status(sts, live_status(tid))[0]
+   it = _item_of(q.from_user.id, q.message.id)
+   if it:                                   # a /show message: new numbers
+      text = _fresh(it, sts)
+      it['last'] = text
+   else:
+      text = build_status(sts, live_status(tid))[0]
    await msg_edit(q.message, text, task_markup(tid))
    await q.answer("Updated")
 
@@ -664,6 +718,25 @@ def dump_chat(msg, cfg):
    and such a channel is set. None = the file goes to the normal target chat."""
    dump = (cfg.get('hdtc_dump') or {}).get('chat_id')
    return dump if dump and quality_of(msg) else None
+
+async def _ensure_titles(client, sts):
+   """Names of the source and target chat for the status message (a forward started before this was saved has none)."""
+   d = sts.data[sts.id]
+   for key, chat in (('from_title', d.get('FROM')), ('to_title', d.get('TO'))):
+      if chat and not d.get(key):
+         try:
+            c = await client.get_chat(chat)
+            d[key] = c.title or c.first_name or str(chat)
+         except Exception as e:
+            logger.debug(f"Could not read the name of chat {chat}: {e!r}")
+
+def _note_dump(sts, cfg):
+   """The status shows the HDTC / PreDVD dump line only for a task that has a dump channel."""
+   d = sts.data[sts.id]
+   dump = cfg.get('hdtc_dump') or {}
+   d['dump_title'] = (dump.get('title') or str(dump['chat_id'])) if dump.get('chat_id') else None
+   if d['dump_title'] and d.get('dumped') is None:
+      d['dumped'] = 0
 
 def _add_dumped(sts):
    d = sts.data[sts.id]
