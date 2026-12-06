@@ -1,3 +1,5 @@
+import time
+import datetime
 from os import environ 
 from config import Config
 import motor.motor_asyncio
@@ -6,6 +8,16 @@ from pymongo import MongoClient
 
 DB_NAME = Config.DB_NAME
 DB_URL = Config.DB_URL
+
+try:
+    import pytz
+    _TZ = pytz.timezone(environ.get('TIMEZONE', 'Asia/Kolkata'))   # "today" in /mystats is the day of this time zone
+except Exception:
+    _TZ = datetime.timezone.utc
+
+def day_key(days_ago=0):
+    """'2026-12-06' (today) / 'days_ago' days earlier, in the TIMEZONE of the bot."""
+    return (datetime.datetime.now(_TZ) - datetime.timedelta(days=days_ago)).strftime('%Y-%m-%d')
 
 async def mongodb_version():
     x = MongoClient(Config.DB_URL)
@@ -23,6 +35,10 @@ class Database:
         self.chl = self.db.channels 
         self.auto = self.db.autofwd
         self.fjob = self.db.frwdjobs
+        self.daily = self.db.forwarded_daily     # user_id + day -> files forwarded that day (/mystats)
+        self.thist = self.db.task_history        # one record for every finished forward (/mystats, /continue)
+        self.uhist = self.db.unequify_history    # one record for every /unequify run (/mystats)
+        self.covers = self.db.video_covers       # the cover image of a user (video cover)
         
     def new_user(self, id, name):
         return dict(
@@ -102,6 +118,69 @@ class Database:
     # ---- how many files each user has forwarded (shown in /stats)
     async def add_forwarded(self, id, count=1):
         await self.col.update_one({'id': int(id)}, {'$inc': {'forwarded': int(count)}})
+        await self.daily.update_one({'user_id': int(id), 'day': day_key()}, {'$inc': {'count': int(count)}}, upsert=True)
+
+    async def get_forwarded_stats(self, id):
+        """(today, last 7 days, all time) files forwarded by this user."""
+        days = [day_key(n) for n in range(7)]
+        week = 0
+        today = 0
+        async for d in self.daily.find({'user_id': int(id), 'day': {'$in': days}}):
+            week += int(d.get('count') or 0)
+            if d.get('day') == days[0]:
+                today = int(d.get('count') or 0)
+        user = await self.col.find_one({'id': int(id)}, {'forwarded': 1}) or {}
+        return today, week, int(user.get('forwarded') or 0)
+
+    # ---- every finished forward (shown in /mystats, used by /continue)
+    async def add_task_record(self, rec):
+        await self.thist.insert_one(rec)
+
+    async def get_task_stats(self, id):
+        """Sums over all finished forwards of the user: {status: {...}}."""
+        out = {}
+        pipeline = [{'$match': {'user_id': int(id)}},
+                    {'$group': {'_id': '$status', 'tasks': {'$sum': 1}, 'secs': {'$sum': '$run_seconds'}, 'files': {'$sum': '$forwarded'},
+                                'dup': {'$sum': '$duplicate'}, 'filtered': {'$sum': '$filtered'}, 'deleted': {'$sum': '$deleted'},
+                                'floods': {'$sum': '$floods'}, 'flood_secs': {'$sum': '$flood_secs'}}}]
+        async for g in self.thist.aggregate(pipeline):
+            out[g['_id']] = g
+        return out
+
+    async def get_resumable_tasks(self, id, limit=3):
+        """Stopped / failed forwards that can be continued, newest first."""
+        cur = self.thist.find({'user_id': int(id), 'resumable': True, 'continued': {'$ne': True}}).sort('ended_at', -1).limit(limit)
+        return [t async for t in cur]
+
+    async def get_task_record(self, id, frwd_id):
+        return await self.thist.find_one({'user_id': int(id), 'frwd_id': frwd_id}, sort=[('ended_at', -1)])
+
+    async def last_task_for_source(self, id, from_chat):
+        return await self.thist.find_one({'user_id': int(id), 'from_chat': from_chat, 'resumable': True, 'continued': {'$ne': True}}, sort=[('ended_at', -1)])
+
+    async def mark_task_continued(self, id, frwd_id):
+        await self.thist.update_many({'user_id': int(id), 'frwd_id': frwd_id}, {'$set': {'continued': True}})
+
+    async def add_unequify_record(self, id, deleted):
+        await self.uhist.insert_one({'user_id': int(id), 'deleted': int(deleted), 'ended_at': time.time()})
+
+    async def get_unequify_stats(self, id):
+        deleted = runs = 0
+        async for u in self.uhist.find({'user_id': int(id)}):
+            runs += 1
+            deleted += int(u.get('deleted') or 0)
+        return deleted, runs
+
+    # ---- video cover: one image per user
+    async def set_cover(self, id, data):
+        await self.covers.update_one({'user_id': int(id)}, {'$set': {'data': bytes(data), 'size': len(data), 'set_at': time.time()}}, upsert=True)
+
+    async def get_cover(self, id):
+        doc = await self.covers.find_one({'user_id': int(id)})
+        return bytes(doc['data']) if doc and doc.get('data') else None
+
+    async def del_cover(self, id):
+        await self.covers.delete_many({'user_id': int(id)})
 
     async def get_users_stats(self):
         fields = {'id': 1, 'name': 1, 'username': 1, 'forwarded': 1, 'approved': 1, 'rejected': 1}
