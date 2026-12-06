@@ -9,7 +9,7 @@ from database import db
 
 MAX_SLOTS = 3
 TYPE_KEYS = ('text', 'document', 'video', 'photo', 'audio', 'voice', 'animation', 'sticker')   # message types of the Filters page
-TASK_KEYS = ('forward_tag', 'duplicate', 'hdtc', 'predvd')         # taken from the default settings until the task changes them
+TASK_KEYS = ('forward_tag', 'duplicate', 'hdtc', 'predvd', 'cover')         # taken from the default settings until the task changes them
 OWN_ONLY = ('hdtc_dump',)                                          # only what the task has set
 
 
