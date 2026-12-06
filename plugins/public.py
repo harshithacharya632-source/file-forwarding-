@@ -2,7 +2,7 @@ import logging
 import re
 import asyncio 
 from .utils import STS
-from .regix import user_tids, MAX_TASKS
+from .regix import user_tids, MAX_TASKS, next_slot
 from database import db
 from config import temp 
 from translation import Translation
@@ -127,7 +127,8 @@ async def run(bot, message):
     ]]
     reply_markup = InlineKeyboardMarkup(buttons)
     await message.reply_text(
-        text=Translation.DOUBLE_CHECK.format(botname=_bot['name'], botuname=_bot['username'], from_chat=title, to_chat=to_title, skip=skipno.text),
+        text=Translation.DOUBLE_CHECK.format(botname=_bot['name'], botuname=_bot['username'], from_chat=title, to_chat=to_title, skip=skipno.text)
+             + f"\n\n<b>🧩 Tʜɪꜱ Fᴏʀᴡᴀʀᴅ Wɪʟʟ Rᴜɴ Aꜱ Tᴀꜱᴋ {next_slot(user_id)}</b> (Tᴀꜱᴋ {next_slot(user_id)} Fɪʟᴛᴇʀꜱ Aʀᴇ Uꜱᴇᴅ : /settings > Fɪʟᴛᴇʀꜱ)",
         disable_web_page_preview=True,
         reply_markup=reply_markup
     )
