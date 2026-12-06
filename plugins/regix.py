@@ -11,6 +11,7 @@ import aiohttp
 import types as _types
 from .utils import STS, STATUS
 from .taskcfg import get_task_cfg, disabled_types
+from .cover import send_with_cover
 from database import db 
 from .test import CLIENT , start_clone_bot
 from config import Config, temp
@@ -135,6 +136,7 @@ async def pub_(bot, message):
       return await message.answer(f"{MAX_TASKS} forwards are running already. Wait until one of them is finished (send /show) and try again.", show_alert=True)
     temp.CANCEL[frwd_id] = False
     temp.PAUSE[frwd_id] = False
+    _RECORDED.discard(frwd_id)
     n = take_slot(user, frwd_id)      # reserved at once, so a second click cannot start it twice
     await msg_edit(message.message, f"Tᴀꜱᴋ {n} : Verifying Your Data's, Please Wait.")
     start_task(user, frwd_id, run_with_retry(user, frwd_id, message.message))   # runs in the background: a forward that lasts hours must not hold one of the bot's workers
@@ -157,7 +159,7 @@ def start_task(user, tid, coro, slot=None):
         if tid in _HOLDS:
             asyncio.ensure_future(release_client(user, tid))
         free_slot(tid)
-        for d in (temp.lock, temp.CANCEL, temp.PAUSE, temp.BEAT, _LAST_LOG, _SLEEP_UNTIL):
+        for d in (temp.lock, temp.CANCEL, temp.PAUSE, temp.BEAT, _LAST_LOG, _SLEEP_UNTIL, _PENDING, _LAST_SAVE):
             d.pop(tid, None)
     task.add_done_callback(done)
     return task
@@ -236,8 +238,9 @@ async def run_forward(user, frwd_id, m, resumed=False):
           pacer = Pacer(tid, sleep)
           sts.pacer = pacer
           disabled = disabled_types(cfg)
+          cover_ver = _cover_ver(cfg)
           _note_dump(sts, cfg)
-          await save_progress(user, m, sts)
+          await save_progress(user, m, sts, force=True)
           await edit(m, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', 10, sts)
           print(f"Starting Forwarding Process... From :{sts.get('FROM')} To: {sts.get('TO')} Totel: {sts.get('limit')} Stats : {sts.get('skip')})")
           logger.info(f"[forward {tag}] {'resumed' if resumed else 'started'} at message {sts.get('fetched')} of {sts.get('limit')}, delay {sleep}s, break {BREAK_SECONDS}s after every {FILES_BEFORE_BREAK} files")
@@ -256,12 +259,14 @@ async def run_forward(user, frwd_id, m, resumed=False):
                 if not forward_tag:
                    await save_progress(user, m, sts)   # everything before this message is done
                 if temp.SHUTTING_DOWN:
+                   await flush_progress(tid)
                    return   # bot is stopping: the next start continues from the saved position
                 if pling %20 == 0: 
                    cfg = await get_task_cfg(user, slot)      # settings changed meanwhile (delay, HDTC / PreDVD, dump channel) apply at once
                    sleep = pick_delay(cfg, _bot['is_bot'])
                    pacer.base = float(sleep)
                    disabled = disabled_types(cfg)
+                   cover_ver = _cover_ver(cfg)
                    _note_dump(sts, cfg)
                    log_progress(user, sts, sleep)
                    await edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', 10, sts)
@@ -292,9 +297,7 @@ async def run_forward(user, frwd_id, m, resumed=False):
                 if forward_tag:
                    MSG.append(message.id)
                    notcompleted = len(MSG)
-                   completed = sts.get('total') - sts.get('fetched')
-                   if ( notcompleted >= 100 
-                        or completed <= 100): 
+                   if notcompleted >= 100:
                       await forward(client, MSG, m, sts, protect)
                       sts.add('total_files', notcompleted)
                       await count_forwarded(user, notcompleted)
@@ -304,6 +307,8 @@ async def run_forward(user, frwd_id, m, resumed=False):
                 else:
                    new_caption = custom_caption(message, caption)
                    details = {"msg_id": message.id, "media": media(message), "caption": new_caption, 'button': button, "protect": protect}
+                   if cover_ver and new_caption and message.media and message.media.value == 'video':
+                      details['cover'] = cover_ver        # the video is sent with the cover image of the user
                    if await copy(client, details, m, sts, dump_to):      # False = the file could not be sent (counted as Deleted)
                       sts.add('total_files')
                       if dump_to:
@@ -311,6 +316,11 @@ async def run_forward(user, frwd_id, m, resumed=False):
                       await count_forwarded(user, 1)
                    temp.BEAT[tid] = time.time()
                    await pacer.wait(lambda secs: edit(m, 'Pʀᴏɢʀᴇꜱꜱɪɴɢ', secs, sts))
+          if forward_tag and MSG and not temp.SHUTTING_DOWN:      # the last files (less than 100) are forwarded now
+             await forward(client, MSG, m, sts, protect)
+             sts.add('total_files', len(MSG))
+             await count_forwarded(user, len(MSG))
+             MSG = []
         except Exception as e:
             if temp.SHUTTING_DOWN:
                return   # bot is restarting: the saved progress continues after the restart
@@ -322,12 +332,15 @@ async def run_forward(user, frwd_id, m, resumed=False):
         logger.info(f"[forward {tag}] completed: sent {sts.get('total_files')}, filtered {sts.get('filtered')}, failed/deleted {sts.get('deleted')}")
         await send(client, user, "Fᴏʀᴡᴀʀᴅɪɴɢ Cᴏᴍᴩʟᴇᴛᴇᴅ 😇")
         await edit(m, 'Completed', "completed", sts) 
-        await stop(client, user, tid)
+        await stop(client, user, tid, status='completed')
             
 async def copy(bot, msg, m, sts, to=None):
    """Sends one file to the target chat (or to `to`: the HDTC dump channel)."""
    to = to or sts.get('TO')
    try:                                  
+     if msg.get("cover") and msg.get("media") and msg.get("caption"):
+        if await send_with_cover(bot, _uid(sts), msg["cover"], to, msg["media"], msg["caption"], msg.get('button'), msg.get("protect")):
+           return True            # False = the cover was not possible, the video is sent the normal way below
      if msg.get("media") and msg.get("caption"):
         await bot.send_cached_media(
               chat_id=to,
@@ -349,6 +362,7 @@ async def copy(bot, msg, m, sts, to=None):
    except FloodWait as e:
      pacer = getattr(sts, 'pacer', None)
      logger.info(f"[forward {_uid(sts)}] Telegram FloodWait: must wait {e.value}s (after {getattr(pacer, 'count', '?')} files in this round, the bot's own break is after {FILES_BEFORE_BREAK})")
+     _add_flood(sts, e.value)
      if pacer:
         pacer.flood(e.value)       # new round of files starts after the wait
      temp.BEAT[sts.id] = time.time() + e.value + 60     # waiting for Telegram is not a stall
@@ -372,6 +386,7 @@ async def forward(bot, msg, m, sts, protect, to=None):
            message_ids=msg)
    except FloodWait as e:
      logger.info(f"[forward {_uid(sts)}] Telegram FloodWait: must wait {e.value}s (forward-tag mode)")
+     _add_flood(sts, e.value)
      temp.BEAT[sts.id] = time.time() + e.value + 60     # waiting for Telegram is not a stall
      await edit(m, 'Progressing', e.value, sts)
      await asyncio.sleep(e.value)
@@ -484,7 +499,7 @@ def live_status(tid):
          return str(left)    # build_status writes "Sleeping N s"
    return 10
 
-async def edit(msg, title, status, sts):
+async def edit(msg, title, status, sts, extra=None):
    _note_status(sts.id, status)
    text, status, estimated_total_time, percentage, i = build_status(sts, status)
    button = [[InlineKeyboardButton(title, f'fwrdstatus#{status}#{estimated_total_time}#{percentage}#{i.id}')]]
@@ -493,6 +508,8 @@ async def edit(msg, title, status, sts):
          [InlineKeyboardButton('◈ Uᴩᴅᴀᴛᴇ ◈', url='https://t.me/trendi_Backup'),
          InlineKeyboardButton('⦿ Sᴜᴩᴩᴏʀᴛ ⦿', url='https://t.me/Goflix_Disscussion')]
          )
+      if extra:
+         button.extend(extra)
    else:
       button.append(control_row(sts.id))
    await msg_edit(msg, text, InlineKeyboardMarkup(button))
@@ -510,7 +527,7 @@ async def wait_if_paused(user, m, sts):
    tid = sts.id
    if not temp.PAUSE.get(tid):
       return
-   await save_progress(user, m, sts)
+   await save_progress(user, m, sts, force=True)
    await edit(m, 'Pʀᴏɢʀᴇꜱꜱꜱɪɴɢ', pause_state(tid), sts)
    while temp.PAUSE.get(tid) and not temp.CANCEL.get(tid) and not temp.SHUTTING_DOWN:
       temp.BEAT[tid] = time.time()
@@ -738,6 +755,16 @@ def _note_dump(sts, cfg):
    if d['dump_title'] and d.get('dumped') is None:
       d['dumped'] = 0
 
+def _add_flood(sts, seconds):
+   """Count a Telegram FloodWait (and the seconds waited) of this forward for /mystats."""
+   d = sts.data[sts.id]
+   d['floods'] = int(d.get('floods') or 0) + 1
+   d['flood_secs'] = int(d.get('flood_secs') or 0) + int(seconds)
+
+def _cover_ver(cfg):
+   """Version of the video cover to use (None = no cover): a cover is set and this task has it switched on."""
+   return cfg.get('cover_ver') if (cfg.get('has_cover') and cfg.get('cover', True)) else None
+
 def _add_dumped(sts):
    d = sts.data[sts.id]
    d['dumped'] = int(d.get('dumped') or 0) + 1      # shown in the status as "HDTC / PreDVD Dump"
@@ -782,6 +809,7 @@ class Pacer:
       self.rest = learned.get('rest', BREAK_SECONDS)
       self.count = 0
       self.calm = 0
+      self._last = None       # when the last file was sent (the time since then counts as waiting)
 
    @property
    def delay(self):
@@ -793,6 +821,7 @@ class Pacer:
    def flood(self, seconds=0):
       self.count = 0          # Telegram already made us wait -> a new round of files starts
       self.calm = 0
+      self._last = None
       if not ADAPTIVE_SLOWDOWN:
          return
       self.extra = min(self.extra + 0.5, MAX_EXTRA_DELAY)
@@ -803,7 +832,11 @@ class Pacer:
       """Call after every file that was sent."""
       self.count += 1
       if self.count < FILES_BEFORE_BREAK:
-         return await nap(self.user, self.delay, self.watch)
+         # the delay is the time between two files: what the send and the saving already took is not waited twice
+         spent = (time.monotonic() - self._last) if self._last else 0.0
+         await nap(self.user, max(0.0, self.delay - spent), self.watch)
+         self._last = time.monotonic()
+         return
       self.count = 0
       self.calm += 1
       if ADAPTIVE_SLOWDOWN and self.calm >= 3 and (self.extra > 0 or self.rest > BREAK_SECONDS):
@@ -816,6 +849,7 @@ class Pacer:
          try: await on_break(int(self.rest))
          except Exception: pass
       await nap(self.user, self.rest, self.watch)
+      self._last = time.monotonic()
       if on_break:
          try: await on_break(10)
          except Exception: pass
@@ -851,19 +885,47 @@ async def is_cancelled(client, user, msg, sts):
    if temp.CANCEL.get(tid)==True:
       logger.info(f"[forward {user}/T{task_no(tid)}] cancelled by the user at message {sts.get('fetched')}, sent {sts.get('total_files')}")
       _free_target(sts.TO)
-      await edit(msg, "Cancelled", "completed", sts)
+      await edit(msg, "Cancelled", "completed", sts, extra=[[InlineKeyboardButton('▶️ Cᴏɴᴛɪɴᴜᴇ Lᴀꜱᴛ Tᴀꜱᴋ', f'continue_task#{tid}')]])
       await send(client, user, f"❌ Tᴀꜱᴋ {task_no(tid)} : Fᴏʀᴡᴀʀᴅɪɴɢ Pʀᴏᴄᴇꜱꜱ Cᴀɴᴄᴇʟʟᴇᴅ")
-      await stop(client, user, tid)
+      await stop(client, user, tid, status='stopped')
       return True 
    return False 
 
-async def stop(client, user, tid, keep_job=False):
-   """Ends one forward. The client is stopped only when it is the last forward of the user that uses it."""
+_RECORDED = set()         # forward ids whose end is already in the history
+
+async def record_task(user, tid, status):
+   """One history record for a forward that ended: completed / stopped (Cancel) / failed. Used by /mystats and /continue."""
+   if tid in _RECORDED:
+      return
+   _RECORDED.add(tid)
+   d = STATUS.get(tid) or {}
+   start = d.get('start') or 0
+   fetched, total = int(d.get('fetched') or 0), int(d.get('total') or 0)
+   rec = {'user_id': user, 'frwd_id': tid, 'slot': task_no(tid), 'status': status, 'ended_at': time.time(),
+          'run_seconds': max(0.0, time.time() - start) if start else 0.0,
+          'forwarded': int(d.get('total_files') or 0), 'duplicate': int(d.get('duplicate') or 0), 'filtered': int(d.get('filtered') or 0),
+          'deleted': int(d.get('deleted') or 0), 'dumped': int(d.get('dumped') or 0),
+          'floods': int(d.get('floods') or 0), 'flood_secs': int(d.get('flood_secs') or 0),
+          'from_chat': d.get('FROM'), 'to_chat': d.get('TO'), 'from_title': d.get('from_title'), 'to_title': d.get('to_title'),
+          'fetched': fetched, 'limit': d.get('limit'), 'total': total, 'skip': d.get('skip'),
+          'resumable': status in ('stopped', 'failed') and bool(d.get('FROM')) and fetched < total}   # /continue can start it again
+   try:
+      await db.add_task_record(rec)
+   except Exception as e:
+      logger.error(f"Could not save the history of forward {tid}: {e}")
+
+async def stop(client, user, tid, keep_job=False, status='failed'):
+   """Ends one forward (status: completed / stopped / failed, for /mystats). The client is stopped only when it is the last forward of the user that uses it."""
    await release_client(user, tid)
    await db.rmve_frwd(user, frwd_id=tid)
-   if not keep_job:
+   await flush_forwarded(user)
+   if keep_job:
+      await flush_progress(tid)     # the newest position, so the retry / restart continues exactly here
+   else:
+      _PENDING.pop(tid, None)
       await db.del_fwd_job_id(tid)  # finished / cancelled -> nothing to continue
       temp.PAUSE.pop(tid, None)
+      await record_task(user, tid, status)
    temp.forwardings -= 1
    temp.lock[tid] = False 
     
@@ -874,15 +936,21 @@ async def send(bot, user, text):
       pass 
      
 # ------------------------------------------------------------ keep progress / continue after restart
-async def save_progress(user, m, sts):
-   """Save where this forward is, so it can continue after a bot restart."""
+SAVE_EVERY = 3            # seconds between two database writes of the position of a forward (one write per file made the forward slower)
+_PENDING = {}             # forward id -> (user, the position to save)
+_LAST_SAVE = {}           # forward id -> time of the last write
+
+async def save_progress(user, m, sts, force=False):
+   """Save where this forward is, so it can continue after a bot restart.
+   The newest position is always kept in memory and written at most every SAVE_EVERY seconds.
+   When the forward stops (pause, error, restart) the newest position is written at once, so nothing is sent twice."""
    tid = sts.id
    if temp.CANCEL.get(tid):
       return
    try:
       snap = dict(sts.data[sts.id])
       start = snap.pop('start', 0)
-      await db.save_fwd_job(user, {
+      _PENDING[tid] = (user, {
          'frwd_id': sts.id,
          'slot': task_no(tid),
          'chat_id': m.chat.id if m else user,
@@ -890,6 +958,20 @@ async def save_progress(user, m, sts):
          'elapsed': (time.time() - start) if start else 0,
          'paused': bool(temp.PAUSE.get(tid)),
          'sts': snap})
+      if force or time.time() - _LAST_SAVE.get(tid, 0) >= SAVE_EVERY:
+         await flush_progress(tid)
+   except Exception as e:
+      logger.error(f"Could not save forward progress: {e}")
+
+async def flush_progress(tid):
+   """Write the newest position of this forward now."""
+   item = _PENDING.pop(tid, None)
+   if not item or temp.CANCEL.get(tid):
+      return
+   user, job = item
+   _LAST_SAVE[tid] = time.time()
+   try:
+      await db.save_fwd_job(user, job)
    except Exception as e:
       logger.error(f"Could not save forward progress: {e}")
 
@@ -989,12 +1071,32 @@ def log_progress(user, sts, delay):
 
 STALL_SECONDS = 300   # a forward that shows no sign of life for this long is stopped and started again from its saved position
 
+_FWD_BUF = {}             # user id -> files forwarded and not yet written to the database
+_FWD_LAST = {}            # user id -> time of the last write
+_FWD_TIMER = set()        # users that have a delayed write waiting
+
+async def flush_forwarded(user):
+   n = _FWD_BUF.pop(user, 0)
+   _FWD_LAST[user] = time.time()
+   if n:
+      try:
+         await db.add_forwarded(user, n)
+      except Exception as e:
+         logger.error(f"Could not count forwarded files: {e}")
+
+async def _flush_later(user):
+   await asyncio.sleep(6)
+   _FWD_TIMER.discard(user)
+   await flush_forwarded(user)
+
 async def count_forwarded(user, count):
-   """Add to the number of files this user has forwarded (shown to the owner in /stats)."""
-   try:
-      await db.add_forwarded(user, count)
-   except Exception as e:
-      logger.error(f"Could not count forwarded files: {e}")
+   """Add to the number of files this user has forwarded (/stats, /mystats). Written in groups: one database write per file slows the forward down."""
+   _FWD_BUF[user] = _FWD_BUF.get(user, 0) + int(count)
+   if _FWD_BUF[user] >= 20 or time.time() - _FWD_LAST.get(user, 0) >= 5:
+      return await flush_forwarded(user)
+   if user not in _FWD_TIMER:        # the last files are counted even if no more files follow
+      _FWD_TIMER.add(user)
+      asyncio.ensure_future(_flush_later(user))
 
 async def run_guarded(user, frwd_id, m, resumed=False):
    """run_forward + a stall guard: if the forward hangs (network stuck, nothing happens) it is cancelled
@@ -1150,6 +1252,78 @@ def detect_lang(text):
   return ', '.join(found)
 
 
+def merge_langs(*texts):
+  """Languages found in all the texts (file name, caption ...), each one once: 'Tamil, Hindi'."""
+  names = []
+  for text in texts:
+    for n in detect_lang(text).split(', '):
+      if n and n not in names:
+        names.append(n)
+  return ', '.join(names)
+
+
+_SIZE_UNITS = {'kb': 1024, 'mb': 1024 ** 2, 'gb': 1024 ** 3, 'tb': 1024 ** 4}
+_SIZE_NUM = r'(\d{1,4}(?:[.,]\d{1,2})?)\s?(kb|mb|gb|tb|kib|mib|gib|tib)\b'
+_SIZE_LABELED = re.compile(r'size\s*[:\-–=]?\s*' + _SIZE_NUM, re.I)
+_SIZE_ANY = re.compile(r'(?<!\w)' + _SIZE_NUM, re.I)
+
+
+def parse_size(text):
+  """Size written in a file name / caption ('Size : 1.4 GB', '700MB') in bytes, or None."""
+  m = _SIZE_LABELED.search(text or '') or _SIZE_ANY.search(text or '')
+  if not m:
+    return None
+  unit = m.group(2).lower().replace('ib', 'b')
+  try:
+    return int(float(m.group(1).replace(',', '.')) * _SIZE_UNITS[unit])
+  except (ValueError, KeyError):
+    return None
+
+
+_HMS = r'(\d{1,2}):([0-5]\d)(?::([0-5]\d))?'
+_END = r'(?![A-Za-z])'      # the unit ends here (also in '1h45m': a digit may follow)
+_WORDS = (r'(?:(\d{1,2})\s*(?:hours|hour|hrs|hr|h)' + _END + r'[\s,.]*)?(?:(\d{1,3})\s*(?:minutes|minute|mins|min|m)' + _END + r'[\s,.]*)?'
+          r'(?:(\d{1,2})\s*(?:seconds|second|secs|sec|s)' + _END + r')?')
+_DUR_LABEL = re.compile(r'(?:duration|runtime|run\s*time|length)\s*[:\-–=]?\s*', re.I)
+_DUR_HMS = re.compile(r'(?<![\d:])' + _HMS + r'(?![\d:])')
+_DUR_WORDS = re.compile(r'(?<!\w)' + _WORDS, re.I)
+
+
+def _dur_words(text):
+  """'2h 15m 30s' / '135 min' at the start of text -> seconds (None if there is no such time)."""
+  m = _DUR_WORDS.match(text)
+  if not m or not any(m.groups()):
+    return None
+  h, mi, s = (int(x) if x else 0 for x in m.groups())
+  return h * 3600 + mi * 60 + s
+
+
+def parse_duration(text):
+  """Duration written in a file name / caption ('Duration : 2h 15m', 'Runtime: 135 min', '01:45:30') in seconds, or None.
+  Without a label like 'Duration' only a clear time (1:45:30, 2h 15m) is taken, so '1080p' or '5.1' are never read as a time."""
+  text = text or ''
+  seconds = None
+  for lab in _DUR_LABEL.finditer(text):
+    rest = text[lab.end():]
+    m = re.match(_HMS, rest)
+    if m:
+      a, b, c = m.groups()
+      seconds = (int(a) * 3600 + int(b) * 60 + int(c)) if c else (int(a) * 60 + int(b))
+    else:
+      seconds = _dur_words(rest)
+    if seconds:
+      break
+  if not seconds:
+    m = next((x for x in _DUR_HMS.finditer(text) if x.group(3)), None)      # 1:45:30
+    if m:
+      seconds = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
+  if not seconds:
+    m = re.search(r'(?<!\w)\d{1,2}\s*(?:hours|hour|hrs|hr|h)' + _END + r'[\s,.]*\d{1,3}\s*(?:minutes|minute|mins|min|m)' + _END + r'(?:[\s,.]*\d{1,2}\s*(?:seconds|second|secs|sec|s)' + _END + r')?', text, re.I)   # 2h 15m
+    if m:
+      seconds = _dur_words(m.group(0))
+  return seconds if seconds and 0 < seconds < 48 * 3600 else None
+
+
 def fmt_size(size):
   try:
     size = float(size)
@@ -1211,9 +1385,10 @@ def custom_caption(msg, caption):
     name = clean_filename(getattr(obj, 'file_name', None))
     plain = clean_text(str(raw)) if raw else ''
     title = name or (plain.splitlines()[0] if plain else '')
-    duration = fmt_duration(getattr(obj, 'duration', None))
-    size = fmt_size(getattr(obj, 'file_size', None))
-    lang = detect_lang(title) or detect_lang(plain) or DEFAULT_LANG
+    # what Telegram knows about the file first; if it is missing, what the caption or the file name says
+    duration = fmt_duration(getattr(obj, 'duration', None) or parse_duration(plain) or parse_duration(name))
+    size = fmt_size(getattr(obj, 'file_size', None) or parse_size(plain) or parse_size(name))
+    lang = merge_langs(name or title, plain) or DEFAULT_LANG      # languages of the file name AND of the caption
     use_saved = caption and (not IGNORE_OLD_SAVED_CAPTION or '{duration}' in caption or '{lang}' in caption)
     if use_saved:
       try:
