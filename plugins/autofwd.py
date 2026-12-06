@@ -12,7 +12,8 @@ from pyrogram.types import (InlineKeyboardButton, InlineKeyboardMarkup, Callback
 from database import db
 from config import Config
 from .test import CLIENT, parse_buttons
-from .regix import custom_caption, media, blocked_quality, settings_filtered, Pacer, count_forwarded, dump_chat
+from .regix import custom_caption, media, blocked_quality, settings_filtered, Pacer, count_forwarded, dump_chat, _cover_ver
+from .cover import send_with_cover
 from .public import SYD_CHANNELS
 
 logger = logging.getLogger(__name__)
@@ -67,7 +68,7 @@ async def missing_channels(bot, user_id):
     return out
 
 
-async def send_one(client, job, m, caption, forward_tag, protect, button, pacer=None, to_chat=None):
+async def send_one(client, job, m, caption, forward_tag, protect, button, pacer=None, to_chat=None, cover=None):
     to_chat, from_chat = to_chat or job['to_chat'], job['from_chat']      # to_chat: the HDTC dump channel for HDTC / PreDVD files
     while True:
         try:
@@ -77,6 +78,9 @@ async def send_one(client, job, m, caption, forward_tag, protect, button, pacer=
             else:
                 new_caption = custom_caption(m, caption)
                 file_id = media(m)
+                if cover and file_id and new_caption and m.media and m.media.value == 'video':
+                    if await send_with_cover(client, job['user_id'], cover, to_chat, file_id, new_caption, button, protect):
+                        return         # sent with the video cover of the user (False = the normal way below)
                 if file_id and new_caption:
                     await client.send_cached_media(chat_id=to_chat, file_id=file_id, caption=new_caption, parse_mode=enums.ParseMode.HTML,
                                                    reply_markup=button, protect_content=protect)
@@ -122,7 +126,7 @@ async def process_job(bot, job):
     for m in msgs:
         if not m.service and not settings_filtered(m, configs, disabled) and not blocked_quality(m, configs):
             try:
-                await send_one(client, job, m, configs['caption'], configs['forward_tag'], configs['protect'], button, pacer, dump_chat(m, configs))
+                await send_one(client, job, m, configs['caption'], configs['forward_tag'], configs['protect'], button, pacer, dump_chat(m, configs), _cover_ver(configs))
             except Exception as e:
                 key = (str(job['_id']), m.id)
                 _fails[key] = _fails.get(key, 0) + 1
