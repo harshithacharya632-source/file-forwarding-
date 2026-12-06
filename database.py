@@ -139,7 +139,8 @@ class Database:
             'protect': None,
             'button': None,
             'db_uri': None,
-            'hdtc_dump': None,      # {'chat_id': ..., 'title': ...} = HDTC / PreDVD files go to this channel
+            'hdtc_dump': None,      # {'chat_id': ..., 'title': ...} = HDTC / PreDVD files go to this channel (default settings, /autoforward)
+            'tasks': {},            # own filters of Task 1, 2, 3 (see plugins/taskcfg.py)
             'filters': {
                'poll': True,
                'text': True,
