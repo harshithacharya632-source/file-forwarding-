@@ -85,7 +85,7 @@ You do not have to wait for a forward to finish. Send `/forward` again and start
 
 - Send `/show` to get one status message for every running task. If only 2 are running you get 2, if only 1 is running you get 1.
 - Every new `/show` deletes the messages of the previous `/show`, so the chat does not fill up.
-- The Task messages of `/show` refresh themselves every 10 seconds (for one hour) and show the real status: Forwarding, Sleeping (with the seconds left, for example during the break after every 30 files) or Paused. A task that has ended is marked as no longer running. Change `SHOW_REFRESH_SECONDS` / `SHOW_REFRESH_MAX` in `plugins/regix.py` to change this.
+- The Task messages of `/show` refresh themselves every 10 seconds (for one hour), but only the **Current Status** line: Forwarding, Sleeping (with the seconds left, for example during the break after every 30 files) or Paused. The numbers and the ETA change when you press **Refresh**. A task that has ended is marked as no longer running. In `plugins/regix.py` set `SHOW_REFRESH_STATUS_ONLY = False` to refresh everything by itself, or change `SHOW_REFRESH_SECONDS` / `SHOW_REFRESH_MAX`.
 - A task keeps its number until it ends (if Task 1 finishes, Task 2 stays Task 2). A free number is used again by the next forward.
 - Every status shows the source and target chat names.
 - All forwards of a user use the same bot / userbot, so Telegram's flood limits are shared between the tasks. With 3 tasks each one can get slower or wait more often.
@@ -102,19 +102,31 @@ In `/settings` > Filters there are two buttons, **HDTC Files** and **PreDVD File
 
 The type is taken from the file name and the caption (for example `HDTC`, `HD-TC`, `PreDVD`, `Pre-DVD`, `PreDVDRip`). It works for `/forward` and `/autoforward`.
 
+### Filters for each task
+
+Every forward runs as Task 1, 2 or 3 and uses the filters of its own task, so three forwards at the same time can have three different sets of filters.
+
+1. `/settings` > **Filters** shows **Task 1**, **Task 2** and **Task 3** (🟢 = a forward is running as that task). The page also shows HDTC, PreDVD and the dump channel of each task.
+2. Press a task to open the filters of that task only: forward tag, message types, HDTC, PreDVD, HDTC dump channel and skip duplicate. Set Task 1, then go back and set Task 2 and Task 3.
+3. A value you did not change on the page of a task is taken from the **Default** filters (`/settings` > Filters > Default). The default filters are also the ones `/autoforward` uses. **Reset Task** puts a task back to the default filters.
+4. The forward that starts takes the lowest free task number (the `/forward` confirm message tells which one), and uses the filters of that task. The same number is shown in the status and in `/show`.
+
+The delay, caption, button, file size, extension, keyword, poll and protect settings stay the same for all tasks.
+
 ### HDTC dump channel
 
-In `/settings` > Filters press **HDTC Dump** to add a separate channel for these files:
+On the filters page of a task press **HDTC Dump** to add a separate channel for that task:
 
 1. Press **Add Dump Channel** and forward any message from your dump channel to the bot.
-2. From then on every HDTC and PreDVD file goes to the dump channel. All other files go to the normal target channel.
+2. Every HDTC and PreDVD file of this task goes to the dump channel. All other files go to the normal target channel. Another task without a dump channel keeps sending these files to its own target.
 3. **Change Channel** sets another channel, **Remove** goes back to one target channel.
 
 Good to know:
+- A dump channel belongs to one task only. A task never takes it from the default filters. (A dump channel that was set before tasks had their own filters became the dump channel of Task 1.)
 - Your bot / userbot must be admin in the dump channel. A forward does not start if it cannot post there.
 - The two buttons above still count: if **HDTC Files** is ❌ those files are skipped, they are not sent to the dump channel. Keep them ✅ to get them in the dump channel.
-- It works for `/forward` (also with Forward Tag) and `/autoforward`, and the setting is read again while a forward is running.
-- The status message of a forward shows how many files went to the dump channel (`HDTC / PreDVD Dump`).
+- It works for `/forward` (also with Forward Tag) and `/autoforward`, and the filters are read again while a forward is running.
+- The status message of a task shows its source, its target and, if it has a dump channel, how many files went there (`HDTC / PreDVD Dump`).
 
 ## Delay
 
