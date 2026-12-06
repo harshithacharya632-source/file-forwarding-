@@ -19,6 +19,8 @@ class Translation(object):
 ⏣ __/autolist - Running Auto Forwards__
 ⏣ __/autostop - Stop Auto Forward__
 ⏣ __/show - Sʜᴏᴡ Yᴏᴜʀ Rᴜɴɴɪɴɢ Fᴏʀᴡᴀʀᴅꜱ (Tᴀꜱᴋ 1, 2, 3)__
+⏣ __/mystats - Yᴏᴜʀ Sᴛᴀᴛꜱ (Fᴏʀᴡᴀʀᴅᴇᴅ Fɪʟᴇꜱ, Tᴀꜱᴋꜱ, Sᴩᴇᴇᴅ)__
+⏣ __/continue - Cᴏɴᴛɪɴᴜᴇ A Sᴛᴏᴩᴩᴇᴅ Tᴀꜱᴋ__
 ⏣ __/unequify - Dᴇʟᴇᴛᴇ Dᴜᴩʟɪᴄᴀᴛᴇ Mᴇꜱꜱᴀɢᴇꜱ Iɴ Cʜᴀɴɴᴇʟꜱ__
 ⏣ __/settings - Cᴏɴꜰɪɢᴜʀᴇ Yᴏᴜʀ Sᴇᴛᴛɪɴɢꜱ__
 ⏣ __/reset - Rᴇꜱᴇᴛ Yᴏᴜʀ Sᴇᴛᴛɪɴɢꜱ__
