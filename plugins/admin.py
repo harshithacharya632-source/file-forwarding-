@@ -5,11 +5,13 @@ from .utils import get_readable_time
 from translation import *
 from pyrogram import filters, Client, enums
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup 
+from . import autodel
 
 botStartTime = time.time()
 
 
 @Client.on_message(filters.private & filters.command(["ping", "p"]))
+@autodel.command(autodel.NOTICE)
 async def ping(_, message):
     start_t = time.time()
     rm = await message.reply_text("Pinging....", quote=True)
@@ -55,6 +57,7 @@ async def send_users_stats(message):
 
 
 @Client.on_message(filters.command(["stats", "s"]) & filters.user(Config.OWNER_ID))
+@autodel.command(autodel.PAGE)
 async def get_stats(bot, message):
     users_count, bots_count = await db.total_users_bots_count()
     total_channels = await db.total_channels()
@@ -69,6 +72,7 @@ async def get_stats(bot, message):
 
 
 @Client.on_message(filters.private & filters.command(["donate", "d"]))
+@autodel.command(autodel.PAGE)
 async def donate(client, message):
 	text = "<b>🥲 Thanks For Showing Interest In Donation! ❤️</b> \n\nIf You Like My Bots & Projects, You Can 🎁 Donate Me Any Amount From 10 Rs Upto Your Choice. \n\n<b>🛍 UPI ID:</b> <code>ᴩʟᴇᴀꜱᴇ ᴄᴏɴᴛᴀᴄᴛ ᴀᴅᴍɪɴ ʙᴇʟᴏᴡ🥲</code>"
 	keybord = InlineKeyboardMarkup([
