@@ -9,6 +9,7 @@ from translation import Translation
 from pyrogram import Client, filters, enums, __version__ as pyrogram_version
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaDocument
 import logging
+from . import autodel
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,7 @@ main_buttons = [[
 #===================Start Function===================#
 
 @Client.on_message(filters.private & filters.command(['start']))
+@autodel.command(autodel.MENU)
 async def start(client, message):
     user = message.from_user
     try:
