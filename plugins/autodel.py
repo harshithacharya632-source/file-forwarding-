@@ -1,14 +1,14 @@
 """Auto delete: the commands of a user and the answers of the bot do not stay in the chat for ever.
 
-- a command (/mystats, /ping, /autolist ...) and everything the bot sent for it are deleted after PAGE / NOTICE seconds
-- a menu (/settings, /start): deleted MENU seconds after the last click (every click starts the time again)
+- a command (/show 2 min, /mystats and /stats 2 min, /ping, /autolist ...) and everything the bot sent for it are deleted after a while
+- a menu (/start 5 min, /settings 10 min): deleted that long after the last click (every click starts the time again)
 - /forward: the questions and answers are deleted when the flow is over; the confirm message is kept,
   because it becomes the progress message of the task
 - the progress message of a running task and its result are never deleted by this module
 
 A user can switch it off: /settings > Extras Settings > Auto Delete Messages.
 The owner can switch it off for everybody with the variable AUTO_DELETE=off.
-The times (seconds) can be changed with AUTO_DELETE_NOTICE, AUTO_DELETE_PAGE and AUTO_DELETE_MENU.
+The times (seconds) can be changed with AUTO_DELETE_SHOW, _STATS, _START, _NOTICE, _PAGE and _MENU.
 Timers live in memory: messages that are waiting for deletion when the bot restarts stay in the chat.
 """
 import asyncio
@@ -23,9 +23,12 @@ from database import db
 logger = logging.getLogger(__name__)
 
 ENABLED = environ.get('AUTO_DELETE', 'on').strip().lower() not in ('off', '0', 'false', 'no')
+SHOW = int(environ.get('AUTO_DELETE_SHOW', 120))        # /show: the command and the Task messages
+STATS = int(environ.get('AUTO_DELETE_STATS', 120))      # /mystats and /stats: the command and the stats message
+START = int(environ.get('AUTO_DELETE_START', 300))      # /start: the command and the start message (after the last click)
 NOTICE = int(environ.get('AUTO_DELETE_NOTICE', 60))     # short answers, errors, the questions of /forward
-PAGE = int(environ.get('AUTO_DELETE_PAGE', 300))        # pages that are read: /show, /mystats, /continue, /autolist, /ping ...
-MENU = int(environ.get('AUTO_DELETE_MENU', 600))        # menus: after the last click
+PAGE = int(environ.get('AUTO_DELETE_PAGE', 300))        # other pages that are read: /continue, /autolist, /donate ...
+MENU = int(environ.get('AUTO_DELETE_MENU', 600))        # /settings: after the last click
 
 _BY_MSG = {}                                            # (chat id, message id) -> its group
 _BUCKET = contextvars.ContextVar('autodel_bucket', default=None)
