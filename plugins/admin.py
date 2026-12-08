@@ -57,7 +57,7 @@ async def send_users_stats(message):
 
 
 @Client.on_message(filters.command(["stats", "s"]) & filters.user(Config.OWNER_ID))
-@autodel.command(autodel.PAGE)
+@autodel.command(autodel.STATS)
 async def get_stats(bot, message):
     users_count, bots_count = await db.total_users_bots_count()
     total_channels = await db.total_channels()
