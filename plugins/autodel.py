@@ -23,7 +23,7 @@ from database import db
 logger = logging.getLogger(__name__)
 
 ENABLED = environ.get('AUTO_DELETE', 'on').strip().lower() not in ('off', '0', 'false', 'no')
-SHOW = int(environ.get('AUTO_DELETE_SHOW', 120))        # /show: the command and the Task messages
+SHOW = int(environ.get('AUTO_DELETE_SHOW', 00))        # /show: the command and the Task messages
 STATS = int(environ.get('AUTO_DELETE_STATS', 120))      # /mystats and /stats: the command and the stats message
 START = int(environ.get('AUTO_DELETE_START', 300))      # /start: the command and the start message (after the last click)
 NOTICE = int(environ.get('AUTO_DELETE_NOTICE', 60))     # short answers, errors, the questions of /forward
