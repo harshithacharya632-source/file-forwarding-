@@ -7,7 +7,9 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from database import db
 from .utils import STS, STATUS
 from .test import get_configs
-from .regix import user_tids, task_no, pub_, msg_edit, MAX_TASKS, _OWNER
+from . import regix
+from .regix import user_tids, task_no, msg_edit, MAX_TASKS, _OWNER
+from . import autodel
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +101,7 @@ def stats_buttons(has_last):
 
 
 @Client.on_message(filters.private & filters.command(['mystats']))
+@autodel.command(autodel.STATS)
 async def my_stats(bot, message):
     text, has_last = await stats_text(message.from_user.id)
     await message.reply_text(text, reply_markup=stats_buttons(has_last), quote=True)
@@ -130,6 +133,7 @@ async def continue_page(user):
 
 
 @Client.on_message(filters.private & filters.command(['continue']))
+@autodel.command(autodel.PAGE)
 async def continue_cmd(bot, message):
     text, markup = await continue_page(message.from_user.id)
     await message.reply_text(text, reply_markup=markup, quote=True)
@@ -158,6 +162,6 @@ async def continue_task(bot, query):
     STS(new_id).store(rec['from_chat'], rec['to_chat'], int(rec.get('fetched') or 0), int(rec.get('limit') or rec.get('total') or 0),
                       rec.get('from_title'), rec.get('to_title'))
     query.data = f"start_public_{new_id}"
-    await pub_(bot, query)                 # the same start as the Yes button of /forward (checks, task number, filters of that task)
+    await regix.pub_(bot, query)           # the same start as the Yes button of /forward (checks, task number, filters of that task)
     if new_id in _OWNER:
         await db.mark_task_continued(user, rec['frwd_id'])
