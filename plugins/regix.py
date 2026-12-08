@@ -12,6 +12,7 @@ import types as _types
 from .utils import STS, STATUS
 from .taskcfg import get_task_cfg, disabled_types
 from .cover import send_with_cover
+from . import autodel
 from database import db 
 from .test import CLIENT , start_clone_bot
 from config import Config, temp
@@ -650,10 +651,23 @@ async def _clear_show(bot, user, chat_id):
    _SHOW_ITEMS.pop(user, None)
    ids = _SHOW_MSGS.pop(user, [])
    if ids:
+      autodel.cancel(chat_id, ids)       # deleted now: no timer needed
       try:
          await bot.delete_messages(chat_id, ids)
       except Exception as e:
          logger.debug(f"Could not delete old /show messages of {user}: {e!r}")
+
+def _forget_show(user, mine):
+   """The /show messages were deleted by the auto delete timer: the refresh has nothing to refresh any more."""
+   if _SHOW_MSGS.get(user) is mine:
+      _SHOW_MSGS.pop(user, None)
+      _SHOW_ITEMS.pop(user, None)
+      loop = _SHOW_LOOPS.pop(user, None)
+      if loop:
+         loop.cancel()
+
+def _expire_show(bot, user, chat_id, mine):
+   autodel.schedule(bot, chat_id, mine, autodel.SHOW, user, on_delete=lambda: _forget_show(user, mine))
 
 @Client.on_message(filters.private & filters.command(['show', 'status']))
 async def show_tasks(bot, message):
@@ -675,17 +689,20 @@ async def show_tasks(bot, message):
       items.append(it)
    if items:
       _SHOW_ITEMS[user] = items
+      _expire_show(bot, user, message.chat.id, mine)
       loop = asyncio.create_task(_auto_refresh(user, items))
       _SHOW_LOOPS[user] = loop
       loop.add_done_callback(lambda t: _SHOW_LOOPS.pop(user, None) if _SHOW_LOOPS.get(user) is t else None)
       return
    if user_tids(user) or await db.get_user_fwd_jobs(user):
       sent = await message.reply_text("♻️ Your forward is starting (or saved and starting again). Send /show again in a moment.", quote=False)
-      return mine.append(sent.id)
+      mine.append(sent.id)
+      return _expire_show(bot, user, message.chat.id, mine)
    autos = await db.auto.count_documents({'user_id': user})
    extra = f"\n\n🔁 Auto forwards running : {autos} (see /autolist)" if autos else ""
    sent = await message.reply_text("No forward is running now. Start one with /forward." + extra, quote=False)
    mine.append(sent.id)
+   _expire_show(bot, user, message.chat.id, mine)
 
 @Client.on_callback_query(filters.regex(r'^refresh_frwd(#.*)?$'))
 async def refresh_status(bot, q):
