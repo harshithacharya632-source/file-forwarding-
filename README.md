@@ -90,7 +90,7 @@ You do not have to wait for a forward to finish. Send `/forward` again and start
 
 - Send `/show` to get one status message for every running task. If only 2 are running you get 2, if only 1 is running you get 1.
 - Every new `/show` deletes the messages of the previous `/show`, so the chat does not fill up.
-- The Task messages of `/show` refresh themselves every 10 seconds (for one hour), but only the **Current Status** line: Forwarding, Sleeping (with the seconds left, for example during the break after every 30 files) or Paused. The numbers and the ETA change when you press **Refresh**. A task that has ended is marked as no longer running. In `plugins/regix.py` set `SHOW_REFRESH_STATUS_ONLY = False` to refresh everything by itself, or change `SHOW_REFRESH_SECONDS` / `SHOW_REFRESH_MAX`.
+- The Task messages of `/show` refresh themselves every 10 seconds (until the `/show` messages are deleted, see Auto delete), but only the **Current Status** line: Forwarding, Sleeping (with the seconds left, for example during the break after every 30 files) or Paused. The numbers and the ETA change when you press **Refresh**. A task that has ended is marked as no longer running. In `plugins/regix.py` set `SHOW_REFRESH_STATUS_ONLY = False` to refresh everything by itself, or change `SHOW_REFRESH_SECONDS` / `SHOW_REFRESH_MAX`.
 - A task keeps its number until it ends (if Task 1 finishes, Task 2 stays Task 2). A free number is used again by the next forward.
 - Every status shows the source and target chat names.
 - All forwards of a user use the same bot / userbot, so Telegram's flood limits are shared between the tasks. With 3 tasks each one can get slower or wait more often.
@@ -132,6 +132,24 @@ Good to know:
 - The two buttons above still count: if **HDTC Files** is ❌ those files are skipped, they are not sent to the dump channel. Keep them ✅ to get them in the dump channel.
 - It works for `/forward` (also with Forward Tag) and `/autoforward`, and the filters are read again while a forward is running.
 - The status message of a task shows its source, its target and, if it has a dump channel, how many files went there (`HDTC / PreDVD Dump`).
+
+## Auto delete
+
+The chat does not fill up with old messages. The bot deletes, after a while:
+
+- **`/show`**: the command and the Task messages are deleted after **2 minutes** (the refresh of the Task messages stops with them).
+- **`/mystats` and `/stats`**: the command and the stats message are deleted after **2 minutes**.
+- **`/start`**: the command and the start message are deleted after **5 minutes**.
+- **Other commands** (`/continue`, `/autolist`, `/donate`, `/unequify` ...): the command and the answer after 5 minutes; short answers (`/ping`, `/autostop`) after 1 minute.
+- **`/settings`**: 10 minutes after the last click.
+- A click on a button of a message starts its time again, so a menu or page is never deleted while it is used.
+- **`/forward`**: the questions and your answers are deleted one minute after the confirm message is shown.
+- A new `/show` deletes the old `/show` at once.
+
+Never deleted: the **progress message of a running task** (the confirm message of `/forward` becomes the progress message), its result, and the files in your channels.
+
+Each user can switch it off in `/settings` > Extras Settings > **Auto Delete Messages**. The owner can switch it off for all users with `AUTO_DELETE=off`, and change the times (seconds) with `AUTO_DELETE_SHOW`, `AUTO_DELETE_STATS`, `AUTO_DELETE_START`, `AUTO_DELETE_NOTICE`, `AUTO_DELETE_PAGE`, `AUTO_DELETE_MENU`.
+The timers are in memory: messages that wait for deletion while the bot restarts stay in the chat.
 
 ## My stats (`/mystats`)
 
@@ -283,6 +301,14 @@ Lines with an empty duration or language are removed automatically.
 | `WATCHDOG` | no | `True` (default): the bot restarts itself if it freezes. `False`: off |
 | `NEED_APPROVAL` | no | `True` (default): the owner must approve new users. `False`: everybody can use the bot |
 | `START_PIC` | no | Image link(s) for the start message, separated by spaces |
+| `TIMEZONE` | no | Time zone for "today" in `/mystats` (default `Asia/Kolkata`) |
+| `AUTO_DELETE` | no | `off`: the bot never deletes messages (see Auto delete). Default: on |
+| `AUTO_DELETE_SHOW` | no | Seconds until `/show` and its Task messages are deleted (default `120`) |
+| `AUTO_DELETE_STATS` | no | Seconds for `/mystats` and `/stats` (default `120`) |
+| `AUTO_DELETE_START` | no | Seconds for `/start` (default `300`) |
+| `AUTO_DELETE_NOTICE` | no | Seconds for short answers and the questions of `/forward` (default `60`) |
+| `AUTO_DELETE_PAGE` | no | Seconds for other pages like `/continue`, `/autolist` (default `300`) |
+| `AUTO_DELETE_MENU` | no | Seconds without a click for `/settings` (default `600`) |
 
 ## Run
 
