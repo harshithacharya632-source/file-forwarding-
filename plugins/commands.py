@@ -29,7 +29,7 @@ main_buttons = [[
 #===================Start Function===================#
 
 @Client.on_message(filters.private & filters.command(['start']))
-@autodel.command(autodel.MENU)
+@autodel.command(autodel.START)
 async def start(client, message):
     user = message.from_user
     try:
